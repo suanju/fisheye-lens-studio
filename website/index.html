@@ -1,0 +1,1937 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>Fisheye Lens Studio · 小圆镜鱼眼虚拟摄像头工作台</title>
+    <meta
+      name="description"
+      content="基于 Wails v3 + WebGL2 + Win32 共享内存构建的 Windows 小圆镜鱼眼虚拟摄像头工作台，支持 8 种实时光学镜框、抖音/B站/快手直播伴侣零配置直出与在线 WebGL2 体验。"
+    />
+    <meta property="og:title" content="Fisheye Lens Studio · 小圆镜鱼眼虚拟摄像头工作台" />
+    <meta
+      property="og:description"
+      content="实时圆形鱼眼合成器与 Windows DirectShow 虚拟摄像头工作台，支持 OBS Virtual Camera / UnityCapture、硬件加速录制与 .shader 导出。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://suanju.github.io/fisheye-lens-studio/" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("fisheye_site_theme");
+          var dark = saved ? saved === "dark" : true;
+          document.documentElement.classList.toggle("dark", dark);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+        } catch (e) {
+          document.documentElement.classList.add("dark");
+        }
+      })();
+    </script>
+    <style>
+      :root {
+        --bg: #fafafa;
+        --bg-elevated: #ffffff;
+        --bg-muted: #f4f4f5;
+        --bg-subtle: rgba(24, 24, 27, 0.035);
+        --fg: #18181b;
+        --fg-muted: #52525b;
+        --fg-soft: #71717a;
+        --border: #e4e4e7;
+        --border-strong: #d4d4d8;
+        --btn-primary-bg: #18181b;
+        --btn-primary-fg: #fafafa;
+        --btn-primary-hover: #27272a;
+        --btn-sec-bg: #ffffff;
+        --btn-sec-fg: #18181b;
+        --btn-sec-hover: #f4f4f5;
+        --grid-line: rgba(24, 24, 27, 0.055);
+        --shadow-stage: 0 24px 64px -20px rgba(9, 9, 11, 0.16);
+        --radius: 14px;
+        --radius-sm: 10px;
+        color-scheme: light;
+      }
+
+      .dark {
+        --bg: #09090b;
+        --bg-elevated: #111114;
+        --bg-muted: #18181b;
+        --bg-subtle: rgba(255, 255, 255, 0.03);
+        --fg: #f4f4f5;
+        --fg-muted: #a1a1aa;
+        --fg-soft: #71717a;
+        --border: #27272a;
+        --border-strong: #3f3f46;
+        --btn-primary-bg: #f4f4f5;
+        --btn-primary-fg: #09090b;
+        --btn-primary-hover: #ffffff;
+        --btn-sec-bg: #141417;
+        --btn-sec-fg: #f4f4f5;
+        --btn-sec-hover: #1e1e23;
+        --grid-line: rgba(255, 255, 255, 0.04);
+        --shadow-stage: 0 30px 80px -24px rgba(0, 0, 0, 0.75);
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        line-height: 1.6;
+        overflow-x: hidden;
+      }
+
+      .tabular-nums {
+        font-variant-numeric: tabular-nums;
+      }
+
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+
+      /* Subtle optical studio grid backdrop */
+      .studio-backdrop {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: -1;
+        background-image:
+          radial-gradient(ellipse 75% 45% at 50% -10%, rgba(161, 161, 170, 0.14), transparent 70%),
+          linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+        background-size: 100% 100%, 48px 48px, 48px 48px;
+        mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 55%, transparent 90%);
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Navbar */
+      .navbar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .navbar-inner {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 11px;
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 15px;
+        letter-spacing: -0.015em;
+      }
+
+      .brand-badge {
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-muted);
+        color: var(--fg-muted);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+      }
+
+      .nav-links a {
+        color: var(--fg-muted);
+        text-decoration: none;
+        font-size: 13.5px;
+        transition: color 140ms ease;
+      }
+
+      .nav-links a:hover {
+        color: var(--fg);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 14px;
+        border-radius: 9px;
+        font-size: 13.5px;
+        font-weight: 500;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: background 140ms ease, border-color 140ms ease, transform 120ms ease, color 140ms ease;
+        white-space: nowrap;
+      }
+
+      .btn:active {
+        transform: translateY(1px);
+      }
+
+      .btn-lg {
+        height: 44px;
+        padding: 0 20px;
+        border-radius: 11px;
+        font-size: 14.5px;
+      }
+
+      .btn-primary {
+        background: var(--btn-primary-bg);
+        color: var(--btn-primary-fg);
+      }
+
+      .btn-primary:hover {
+        background: var(--btn-primary-hover);
+      }
+
+      .btn-secondary {
+        background: var(--btn-sec-bg);
+        color: var(--btn-sec-fg);
+        border-color: var(--border);
+      }
+
+      .btn-secondary:hover {
+        background: var(--btn-sec-hover);
+        border-color: var(--border-strong);
+      }
+
+      .btn-icon {
+        width: 36px;
+        padding: 0;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 64px 0 48px;
+      }
+
+      .hero-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.15fr);
+        gap: 44px;
+        align-items: center;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-elevated);
+        color: var(--fg-muted);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        margin-bottom: 18px;
+      }
+
+      .live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #22c55e;
+        box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: clamp(32px, 4.2vw, 48px);
+        line-height: 1.14;
+        letter-spacing: -0.03em;
+        font-weight: 700;
+      }
+
+      .hero-desc {
+        margin: 0 0 28px;
+        font-size: 16px;
+        color: var(--fg-muted);
+        max-width: 540px;
+      }
+
+      .hero-cta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+
+      .hero-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px;
+        font-size: 12.5px;
+        color: var(--fg-soft);
+      }
+
+      .hero-meta span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      /* Interactive Studio Window Mockup */
+      .studio-window {
+        border-radius: 16px;
+        border: 1px solid var(--border-strong);
+        background: #0b0b0e;
+        color: #f4f4f5;
+        overflow: hidden;
+        box-shadow: var(--shadow-stage);
+      }
+
+      .studio-titlebar {
+        height: 38px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid #232329;
+        background: #101014;
+        font-size: 12px;
+        color: #a1a1aa;
+      }
+
+      .titlebar-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 500;
+        color: #e4e4e7;
+      }
+
+      .titlebar-pills {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .pill-tag {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid #2a2a32;
+        background: #18181d;
+        color: #d4d4d8;
+      }
+
+      .pill-live {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border-color: rgba(34, 197, 94, 0.35);
+        background: rgba(34, 197, 94, 0.12);
+        color: #86efac;
+      }
+
+      .canvas-stage {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        background: #070709;
+        overflow: hidden;
+      }
+
+      #hero-webgl {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .stage-overlay-top {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        right: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        pointer-events: none;
+      }
+
+      .hud-chip {
+        pointer-events: auto;
+        font-size: 11px;
+        padding: 3px 8px;
+        border-radius: 7px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(9, 9, 11, 0.68);
+        backdrop-filter: blur(8px);
+        color: #e4e4e7;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .hud-btn {
+        cursor: pointer;
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+
+      .hud-btn:hover {
+        border-color: rgba(255, 255, 255, 0.35);
+        background: rgba(24, 24, 27, 0.88);
+      }
+
+      .hud-btn[aria-pressed="true"] {
+        background: #f4f4f5;
+        color: #09090b;
+        border-color: #f4f4f5;
+      }
+
+      .studio-controls {
+        padding: 14px 16px 16px;
+        border-top: 1px solid #232329;
+        background: #101014;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .rim-switcher {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .rim-chip-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .rim-chip {
+        height: 27px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid #27272f;
+        background: #16161b;
+        color: #a1a1aa;
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 140ms ease;
+      }
+
+      .rim-chip:hover {
+        color: #f4f4f5;
+        border-color: #3f3f46;
+      }
+
+      .rim-chip.active {
+        background: #f4f4f5;
+        color: #09090b;
+        border-color: #f4f4f5;
+        font-weight: 600;
+      }
+
+      .slider-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .slider-item {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .slider-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        color: #a1a1aa;
+      }
+
+      .slider-head strong {
+        color: #f4f4f5;
+        font-weight: 500;
+      }
+
+      input[type="range"] {
+        width: 100%;
+        accent-color: #f4f4f5;
+        height: 4px;
+        cursor: pointer;
+      }
+
+      .demo-launch-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-top: 10px;
+        border-top: 1px solid #1f1f26;
+        font-size: 12px;
+        color: #a1a1aa;
+      }
+
+      .demo-launch-strip a {
+        color: #f4f4f5;
+        text-decoration: none;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .demo-launch-strip a:hover {
+        text-decoration: underline;
+      }
+
+      /* Metrics Strip */
+      .metrics-strip {
+        margin: 18px 0 64px;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--bg-elevated);
+        overflow: hidden;
+      }
+
+      .metric-cell {
+        padding: 20px 22px;
+        border-right: 1px solid var(--border);
+      }
+
+      .metric-cell:last-child {
+        border-right: none;
+      }
+
+      .metric-value {
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        margin-bottom: 4px;
+      }
+
+      .metric-label {
+        font-size: 12.5px;
+        color: var(--fg-muted);
+      }
+
+      /* Sections */
+      section {
+        padding: 64px 0;
+      }
+
+      .section-head {
+        margin-bottom: 36px;
+        max-width: 680px;
+      }
+
+      .section-kicker {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--fg-soft);
+        margin-bottom: 8px;
+      }
+
+      h2 {
+        margin: 0 0 10px;
+        font-size: clamp(24px, 3vw, 32px);
+        letter-spacing: -0.025em;
+        line-height: 1.22;
+      }
+
+      .section-sub {
+        margin: 0;
+        color: var(--fg-muted);
+        font-size: 15px;
+      }
+
+      /* Feature Cards */
+      .card-grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--bg-elevated);
+        padding: 24px;
+        transition: border-color 160ms ease, transform 160ms ease;
+      }
+
+      .card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .card-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg-muted);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 16px;
+        color: var(--fg);
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 13.8px;
+        color: var(--fg-muted);
+      }
+
+      .code-pill {
+        display: inline-block;
+        margin-top: 14px;
+        font-size: 11.5px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg-muted);
+        color: var(--fg-muted);
+      }
+
+      /* Rim Styles Grid */
+      .rim-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .rim-card {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--bg-elevated);
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .rim-card-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .rim-swatch {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        position: relative;
+        background: #09090b;
+      }
+
+      .rim-swatch::after {
+        content: "";
+        position: absolute;
+        inset: 6px;
+        border-radius: 50%;
+        background: #141418;
+      }
+
+      .rim-title {
+        font-size: 14.5px;
+        font-weight: 600;
+      }
+
+      .rim-en {
+        font-size: 11px;
+        color: var(--fg-soft);
+      }
+
+      .rim-card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--fg-muted);
+      }
+
+      /* Workflow steps */
+      .steps-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .step-card {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--bg-elevated);
+        padding: 20px;
+      }
+
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-muted);
+        font-size: 12.5px;
+        font-weight: 700;
+        margin-bottom: 14px;
+      }
+
+      .step-card h3 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+
+      .step-card p {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--fg-muted);
+      }
+
+      .platforms-bar {
+        margin-top: 18px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 18px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--bg-elevated);
+        font-size: 13px;
+        color: var(--fg-muted);
+      }
+
+      .platform-pill {
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-muted);
+        color: var(--fg);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+
+      /* Architecture Pipeline */
+      .pipeline {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .pipe-node {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--bg-elevated);
+        padding: 20px;
+        position: relative;
+      }
+
+      .pipe-stage {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        color: var(--fg-soft);
+        margin-bottom: 8px;
+      }
+
+      .pipe-node h3 {
+        margin: 0 0 8px;
+        font-size: 15px;
+      }
+
+      .pipe-node p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--fg-muted);
+      }
+
+      /* Download section */
+      .download-panel {
+        border: 1px solid var(--border-strong);
+        border-radius: 18px;
+        background: var(--bg-elevated);
+        padding: 32px;
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr);
+        gap: 32px;
+        align-items: start;
+      }
+
+      .asset-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 20px;
+      }
+
+      .asset-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        text-decoration: none;
+        color: var(--fg);
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+
+      .asset-row:hover {
+        border-color: var(--border-strong);
+        background: var(--bg-muted);
+      }
+
+      .asset-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .asset-name {
+        font-size: 13.5px;
+        font-weight: 600;
+        word-break: break-all;
+      }
+
+      .asset-desc {
+        font-size: 12px;
+        color: var(--fg-muted);
+      }
+
+      .shortcut-box {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+        background: var(--bg-subtle);
+      }
+
+      .shortcut-box h3 {
+        margin: 0 0 12px;
+        font-size: 14.5px;
+      }
+
+      .shortcut-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+
+      .shortcut-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 13px;
+        color: var(--fg-muted);
+      }
+
+      kbd {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--fg);
+      }
+
+      .req-list {
+        margin: 0;
+        padding-left: 18px;
+        font-size: 12.8px;
+        color: var(--fg-muted);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 32px 0 44px;
+        margin-top: 32px;
+        font-size: 13px;
+        color: var(--fg-soft);
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      .footer-links a {
+        color: var(--fg-muted);
+        text-decoration: none;
+      }
+
+      .footer-links a:hover {
+        color: var(--fg);
+      }
+
+      @media (max-width: 1024px) {
+        .hero-grid,
+        .download-panel {
+          grid-template-columns: 1fr;
+        }
+        .card-grid-3 {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .rim-grid,
+        .steps-grid,
+        .pipeline,
+        .metrics-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .metric-cell:nth-child(2) {
+          border-right: none;
+        }
+        .metric-cell:nth-child(1),
+        .metric-cell:nth-child(2) {
+          border-bottom: 1px solid var(--border);
+        }
+      }
+
+      @media (max-width: 680px) {
+        .nav-links {
+          display: none;
+        }
+        .hero {
+          padding-top: 40px;
+        }
+        .card-grid-3,
+        .rim-grid,
+        .steps-grid,
+        .pipeline,
+        .slider-row {
+          grid-template-columns: 1fr;
+        }
+        .metrics-strip {
+          grid-template-columns: 1fr;
+        }
+        .metric-cell {
+          border-right: none;
+          border-bottom: 1px solid var(--border);
+        }
+        .metric-cell:last-child {
+          border-bottom: none;
+        }
+        .download-panel {
+          padding: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="studio-backdrop" aria-hidden="true"></div>
+
+    <!-- Top Navigation -->
+    <header class="navbar">
+      <div class="container navbar-inner">
+        <a class="brand" href="#">
+          <img src="./favicon.svg" alt="Fisheye Lens Studio Logo" width="28" height="28" />
+          <span>Fisheye Lens Studio</span>
+          <span class="brand-badge mono tabular-nums" id="nav-version">v0.1.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="主导航">
+          <a href="#features">核心特性</a>
+          <a href="#rims">光学镜框</a>
+          <a href="#guide">直播接入</a>
+          <a href="#architecture">技术架构</a>
+          <a href="#download">下载二进制</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            class="btn btn-secondary btn-icon"
+            id="theme-toggle"
+            type="button"
+            title="切换暗黑 / 亮色主题"
+            aria-label="切换主题"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+          </button>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/suanju/fisheye-lens-studio"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+            </svg>
+            GitHub
+          </a>
+          <a class="btn btn-primary" href="./demo/">在线体验</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Section -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-grid">
+            <div>
+              <div class="eyebrow mono">
+                <span class="live-dot"></span>
+                WAILS v3 · WEBGL2 · DIRECTSHOW VIRTUAL CAM
+              </div>
+              <h1>小圆镜鱼眼<br />虚拟摄像头导播台</h1>
+              <p class="hero-desc">
+                专为直播与创意视频打造的 Windows 实时圆形鱼眼合成工作台。无需繁琐配置 OBS 双层滤镜，一键通过 Win32 共享内存直出
+                <strong>OBS Virtual Camera</strong> / <strong>UnityCapture</strong>，在抖音直播伴侣、B站直播姬与腾讯会议中即开即用。
+              </p>
+              <div class="hero-cta">
+                <a
+                  class="btn btn-primary btn-lg"
+                  id="hero-download-btn"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/latest"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span id="hero-download-label">下载 Windows 便携版 (x64)</span>
+                </a>
+                <a class="btn btn-secondary btn-lg" href="./demo/">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 3 20 12 6 21 6 3" />
+                  </svg>
+                  启动在线 WebGL2 工作台
+                </a>
+              </div>
+              <div class="hero-meta tabular-nums">
+                <span>Windows 10 / 11 (x64)</span>
+                <span>·</span>
+                <span id="hero-release-meta">最新版本 v0.1.0 · MIT 开源</span>
+                <span>·</span>
+                <span>最小化不掉帧</span>
+              </div>
+            </div>
+
+            <!-- Interactive Live WebGL2 Preview Stage -->
+            <div class="studio-window" aria-label="实时 WebGL2 圆形鱼眼交互预览">
+              <div class="studio-titlebar">
+                <div class="titlebar-left">
+                  <img src="./favicon.svg" alt="" width="18" height="18" />
+                  <span>Fisheye Lens Studio · LIVE SHADER PREVIEW</span>
+                </div>
+                <div class="titlebar-pills mono tabular-nums">
+                  <span class="pill-tag" id="gl-fps">60 FPS</span>
+                  <span class="pill-tag pill-live"><span class="live-dot"></span>WEBGL2</span>
+                </div>
+              </div>
+
+              <div class="canvas-stage">
+                <canvas id="hero-webgl" width="800" height="500"></canvas>
+                <div class="stage-overlay-top">
+                  <span class="hud-chip mono tabular-nums" id="hud-formula">
+                    S = (exp(1.45·t²) − 1) / (exp(1.45) − 1) / 1.12
+                  </span>
+                  <button class="hud-chip hud-btn" id="btn-compare" type="button" aria-pressed="false">
+                    A/B 分屏对比
+                  </button>
+                </div>
+              </div>
+
+              <div class="studio-controls">
+                <div class="rim-switcher">
+                  <div class="rim-chip-group" role="group" aria-label="选择镜框风格">
+                    <button class="rim-chip active" data-rim="0" type="button">经典黑边</button>
+                    <button class="rim-chip" data-rim="1" type="button">棱镜彩虹</button>
+                    <button class="rim-chip" data-rim="2" type="button">赛博流光</button>
+                    <button class="rim-chip" data-rim="3" type="button">战术目镜</button>
+                  </div>
+                </div>
+
+                <div class="slider-row tabular-nums">
+                  <label class="slider-item">
+                    <span class="slider-head">
+                      <span>鱼眼强度</span>
+                      <strong class="mono" id="val-fisheye">1.45</strong>
+                    </span>
+                    <input id="sl-fisheye" type="range" min="0.2" max="3.2" step="0.05" value="1.45" />
+                  </label>
+
+                  <label class="slider-item">
+                    <span class="slider-head">
+                      <span>圆内变焦</span>
+                      <strong class="mono" id="val-zoom">1.12×</strong>
+                    </span>
+                    <input id="sl-zoom" type="range" min="0.7" max="1.8" step="0.02" value="1.12" />
+                  </label>
+
+                  <label class="slider-item">
+                    <span class="slider-head">
+                      <span>径向色散</span>
+                      <strong class="mono" id="val-chroma">0.35</strong>
+                    </span>
+                    <input id="sl-chroma" type="range" min="0" max="1.5" step="0.05" value="0.35" />
+                  </label>
+                </div>
+
+                <div class="demo-launch-strip">
+                  <span>在浏览器中直接体验摄像头输入、图片拖拽、完整 8 种镜框与 .shader 导出</span>
+                  <a href="./demo/">进入完整工作台 →</a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Metrics Strip -->
+          <div class="metrics-strip tabular-nums">
+            <div class="metric-cell">
+              <div class="metric-value">60 FPS</div>
+              <div class="metric-label">WebView2 后台防降频，最小化满帧推流</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-value">0 Base64</div>
+              <div class="metric-label">GPU 打包 NV12 + 回环原始二进制帧通道</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-value">8 种镜框</div>
+              <div class="metric-label">经典黑边、棱镜彩虹、铸铁井盖、战术目镜等</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-value">2 套驱动</div>
+              <div class="metric-label">纯 Go 对接 OBS VirtualCam 与 UnityCapture</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features -->
+      <section id="features">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker mono">CAPABILITIES</div>
+            <h2>专业导播级光学与音视频管线</h2>
+            <p class="section-sub">
+              从 `obs-fisheye` 数学公式到 Windows DirectShow 共享内存 ABI，每个环节都为低延迟与高画质深度打磨。
+            </p>
+          </div>
+
+          <div class="card-grid-3">
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18M3 12h18"/></svg>
+              </div>
+              <h3>严格同步指数径向光学公式</h3>
+              <p>
+                中心五官自然舒展防“四叶草”畸变，圆周平滑紧凑压缩；支持径向三采样边缘模糊、二次径向色散、四次方中心暗角与圆周抗锯齿羽化。
+              </p>
+              <span class="code-pill mono">GLSL ES 3.00 ⇄ HLSL .shader</span>
+            </article>
+
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M8 20v-4M16 20v-4M6 12h12"/></svg>
+              </div>
+              <h3>多模式留白与源画面精调</h3>
+              <p>
+                内置高斯模糊、流光晕染、赛博暗格、纯黑、纯白画廊、自定义底色与圆外 Alpha 透明挂件模式；支持 0°~270° 旋转、9:16/3:4/1:1 裁剪与色彩校正。
+              </p>
+              <span class="code-pill mono">1920×1080 · 1080×1920 · 2K</span>
+            </article>
+
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 10l5-3v10l-5-3z"/><rect x="2" y="6" width="13" height="12" rx="2"/></svg>
+              </div>
+              <h3>双后端 DirectShow 虚拟摄像头</h3>
+              <p>
+                纯 Go 实现 Win32 命名共享内存驱动：默认复用本机 OBS Virtual Camera（NV12 三槽环形队列），并支持 UnityCapture RGBA 透明通道输出。
+              </p>
+              <span class="code-pill mono">OBSVirtualCamVideo · UnityCapture</span>
+            </article>
+
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </div>
+              <h3>GPU NV12 打包与双 PBO 读回</h3>
+              <p>
+                WebGL2 第三阶段直接在 GPU 中完成 RGBA → BT.709 NV12 双平面转换，经 16 字节帧头二进制 WebSocket 零 Base64 直送 Go 端，大幅降低 CPU 占用。
+              </p>
+              <span class="code-pill mono">BT.709 NV12 · Dual PBO</span>
+            </article>
+
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg>
+              </div>
+              <h3>FFmpeg 硬件编码本地录制</h3>
+              <p>
+                内置 DirectShow 采集设备与编码器探测，自动协商 MJPEG / YUY2 / NV12 / H.264，支持 NVENC、QSV、AMF 硬件加速与 libx264 软编回退录制 MP4 / MKV。
+              </p>
+              <span class="code-pill mono">NVENC · QSV · AMF · x264</span>
+            </article>
+
+            <article class="card">
+              <div class="card-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h5"/></svg>
+              </div>
+              <h3>预设生态与一键导出 .shader</h3>
+              <p>
+                内置精选光学预设库与收藏分组，支持 JSON 预设包导入导出，并保留一键生成完全兼容 OBS `obs-shaderfilter` 插件的 HLSL `.shader` 代码。
+              </p>
+              <span class="code-pill mono">obs-shaderfilter HLSL Export</span>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8 Rim Styles -->
+      <section id="rims">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker mono">OPTICAL RIM STYLES</div>
+            <h2>8 种实时可编程光学镜框</h2>
+            <p class="section-sub">
+              所有镜框均由片元着色器实时生成，支持独立调节强度、宽度、色相分布与动态流动速率，并同步导出至 HLSL 着色器。
+            </p>
+          </div>
+
+          <div class="rim-grid">
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#27272a, #09090b, #3f3f46, #09090b); box-shadow: inset 0 0 0 2px #52525b;"></div>
+                <div>
+                  <div class="rim-title">经典黑边</div>
+                  <div class="rim-en mono">classic</div>
+                </div>
+              </div>
+              <p>原版纯净光学黑圈镜筒，自然过渡的暗角与高对比边缘压暗。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#fb7185, #fbbf24, #34d399, #38bdf8, #818cf8, #fb7185);"></div>
+                <div>
+                  <div class="rim-title">棱镜彩虹</div>
+                  <div class="rim-en mono">rainbow</div>
+                </div>
+              </div>
+              <p>模拟真实广角凸透镜边缘色散七彩光晕，支持旋转光谱色相分布。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: repeating-conic-gradient(#52525b 0deg 10deg, #18181b 10deg 20deg);"></div>
+                <div>
+                  <div class="rim-title">铸铁井盖</div>
+                  <div class="rim-en mono">manhole</div>
+                </div>
+              </div>
+              <p>街头工业防滑齿纹与枪灰/锈铜铸铁质感，打造潮流街拍氛围。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#d4d4d8, #3f3f46, #f4f4f5, #27272a, #d4d4d8);"></div>
+                <div>
+                  <div class="rim-title">金属镜筒</div>
+                  <div class="rim-en mono">lensbarrel</div>
+                </div>
+              </div>
+              <p>拉丝阳极氧化铝滚花纹理搭配光学镀膜反光与精致装饰金/红环。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#22d3ee, #09090b, #f472b6, #09090b, #22d3ee);"></div>
+                <div>
+                  <div class="rim-title">赛博流光</div>
+                  <div class="rim-en mono">neon</div>
+                </div>
+              </div>
+              <p>双色等离子霓虹光环与悬浮脉冲光弧，适合游戏与才艺直播间。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#f97316, #dc2626, #27272a, #fb923c, #f97316);"></div>
+                <div>
+                  <div class="rim-title">胶片漏光</div>
+                  <div class="rim-en mono">filmburn</div>
+                </div>
+              </div>
+              <p>复古 Lomo 红橙光晕与胶片暗边烧灼质感，温柔烘托人像暖调。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#e0f2fe, #7dd3fc, #c4b5fd, #f8fafc, #e0f2fe);"></div>
+                <div>
+                  <div class="rim-title">冰晶霜华</div>
+                  <div class="rim-en mono">frost</div>
+                </div>
+              </div>
+              <p>半透明结晶冰脉与冷调雪境霜边，营造清透冬日滤镜观感。</p>
+            </div>
+
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: repeating-conic-gradient(#4ade80 0deg 4deg, #18181b 4deg 15deg);"></div>
+                <div>
+                  <div class="rim-title">战术目镜</div>
+                  <div class="rim-en mono">radar</div>
+                </div>
+              </div>
+              <p>72 格精密方位刻度环与动态雷达扫描准星，冷白青/夜视绿/琥珀切换。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Streaming Guide -->
+      <section id="guide">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker mono">QUICK START</div>
+            <h2>4 步接入抖音直播伴侣与主流平台</h2>
+            <p class="section-sub">
+              若电脑已安装 OBS Studio（≥ 26.0），系统已自带 OBS Virtual Camera 驱动，无需额外安装任何插件即可直接开播。
+            </p>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-card">
+              <div class="step-num mono">01</div>
+              <h3>选择采集源</h3>
+              <p>启动 Fisheye Lens Studio，在顶栏选择你的物理摄像头，或直接拖入测试照片与视频校准构图。</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num mono">02</div>
+              <h3>挑选预设与画幅</h3>
+              <p>一键应用内置小圆镜预设；竖屏开播可在「音视频与编码设置」切换为 1080×1920（9:16）画布。</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num mono">03</div>
+              <h3>启动虚拟摄像头</h3>
+              <p>点击底部「启动虚拟摄像头」或按下快捷键 V，指示灯转为绿色 LIVE 后即可最小化至后台。</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num mono">04</div>
+              <h3>直播软件选用画面</h3>
+              <p>在抖音直播伴侣 / B站直播姬中添加「摄像头」素材，选中 OBS Virtual Camera 即可满帧出画。</p>
+            </div>
+          </div>
+
+          <div class="platforms-bar">
+            <span>即开即用兼容生态：</span>
+            <span class="platform-pill">抖音直播伴侣</span>
+            <span class="platform-pill">快手直播伴侣</span>
+            <span class="platform-pill">B站直播姬</span>
+            <span class="platform-pill">微信视频号直播</span>
+            <span class="platform-pill">腾讯会议</span>
+            <span class="platform-pill">OBS Studio</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Architecture -->
+      <section id="architecture">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker mono">ARCHITECTURE</div>
+            <h2>控制面与零拷贝数据面分离设计</h2>
+            <p class="section-sub">
+              Wails v3 RPC 仅负责预设、设备与 1 Hz 遥测控制；高频 1080p/60fps 视频帧全程走原始二进制高速管线。
+            </p>
+          </div>
+
+          <div class="pipeline">
+            <div class="pipe-node">
+              <div class="pipe-stage mono">STAGE 01 · GPU COMPOSITOR</div>
+              <h3>WebGL2 三阶段合成</h3>
+              <p>单画布执行源画面裁剪/色彩校正、指数鱼眼+8 种镜框合成，以及 GPU 侧 BT.709 NV12 双平面打包。</p>
+            </div>
+            <div class="pipe-node">
+              <div class="pipe-stage mono">STAGE 02 · ASYNC READBACK</div>
+              <h3>双 PBO + 回环二进制通道</h3>
+              <p>双缓冲 PBO 异步读回零阻塞，封装 16 字节帧头（Magic FHYE）经本地回环 WebSocket 推送。</p>
+            </div>
+            <div class="pipe-node">
+              <div class="pipe-stage mono">STAGE 03 · WIN32 IPC</div>
+              <h3>80B 严格对齐共享内存</h3>
+              <p>纯 Go 写入 80 字节队列头与 32 字节对齐 3 槽环形缓冲，逐字节兼容 OBS VirtualCam 与 UnityCapture ABI。</p>
+            </div>
+            <div class="pipe-node">
+              <div class="pipe-stage mono">STAGE 04 · OUTPUT</div>
+              <h3>DirectShow + FFmpeg</h3>
+              <p>同步驱动下游直播软件虚拟摄像头，同时可分流至 FFmpeg NVENC / QSV / AMF 硬件编码器录制本地视频。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download Center -->
+      <section id="download">
+        <div class="container">
+          <div class="download-panel">
+            <div>
+              <div class="section-kicker mono">RELEASES · WINDOWS X64</div>
+              <h2 id="dl-heading">下载 Fisheye Lens Studio <span class="mono" id="dl-version">v0.1.0</span></h2>
+              <p class="section-sub" id="dl-subtitle">
+                绿色便携免安装，解压即用。内置品牌图标、高 DPI 清单与共享内存自检工具 <code class="mono">vcam_verify.exe</code>。
+              </p>
+
+              <div class="asset-list" id="asset-list">
+                <a
+                  class="asset-row"
+                  id="asset-zip"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/fisheye-lens-studio-v0.1.0-windows-amd64.zip"
+                >
+                  <div class="asset-info">
+                    <span class="asset-name mono">fisheye-lens-studio-v0.1.0-windows-amd64.zip</span>
+                    <span class="asset-desc">推荐 · 完整便携包（主程序 + 虚拟摄像头校验工具 + 驱动指南）</span>
+                  </div>
+                  <span class="btn btn-primary" style="height:32px;padding:0 12px;font-size:12.5px;">下载 ZIP</span>
+                </a>
+
+                <a
+                  class="asset-row"
+                  id="asset-exe"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/fisheye-lens-studio-v0.1.0-windows-amd64.exe"
+                >
+                  <div class="asset-info">
+                    <span class="asset-name mono">fisheye-lens-studio-v0.1.0-windows-amd64.exe</span>
+                    <span class="asset-desc">独立单文件桌面端可执行程序（Windows 10/11 x64）</span>
+                  </div>
+                  <span class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12.5px;">下载 EXE</span>
+                </a>
+
+                <a
+                  class="asset-row"
+                  id="asset-sha"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/SHA256SUMS.txt"
+                >
+                  <div class="asset-info">
+                    <span class="asset-name mono">SHA256SUMS.txt</span>
+                    <span class="asset-desc">全部二进制发行包 SHA-256 完整性校验清单</span>
+                  </div>
+                  <span class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12.5px;">校验和</span>
+                </a>
+              </div>
+
+              <div style="margin-top:16px; display:flex; flex-wrap:wrap; gap:12px;">
+                <a
+                  class="btn btn-secondary"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看全部历史版本
+                </a>
+                <a class="btn btn-secondary" href="./demo/">
+                  不想安装？直接在线试用 →
+                </a>
+              </div>
+            </div>
+
+            <div class="shortcut-box">
+              <h3>导播常用快捷键</h3>
+              <div class="shortcut-list">
+                <div class="shortcut-item">
+                  <span>启动 / 停止虚拟摄像头</span>
+                  <kbd>V</kbd>
+                </div>
+                <div class="shortcut-item">
+                  <span>原图 / 鱼眼 A/B 分屏对比</span>
+                  <kbd>C</kbd>
+                </div>
+                <div class="shortcut-item">
+                  <span>显示 / 隐藏光学校准 HUD</span>
+                  <kbd>G</kbd>
+                </div>
+                <div class="shortcut-item">
+                  <span>切换暗黑 / 亮色主题</span>
+                  <kbd>T</kbd>
+                </div>
+              </div>
+
+              <h3 style="margin-top:20px;">运行环境要求</h3>
+              <ul class="req-list">
+                <li>Windows 10 / 11 (64-bit)，系统自带 Microsoft Edge WebView2 Runtime</li>
+                <li>已安装 OBS Studio ≥ 26.0 可直接复用 OBS Virtual Camera，或使用 UnityCapture 驱动</li>
+                <li>本地硬件编码录制需本机可用 <code class="mono">ffmpeg</code>（可选）</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="./favicon.svg" alt="" width="20" height="20" />
+          <span>Fisheye Lens Studio · Released under MIT License</span>
+        </div>
+        <div class="footer-links">
+          <a href="./demo/">在线 WebGL2 工作台</a>
+          <a href="https://github.com/suanju/fisheye-lens-studio" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+          <a href="https://github.com/suanju/fisheye-lens-studio/releases" target="_blank" rel="noopener noreferrer">Releases 下载</a>
+          <a href="https://github.com/suanju/fisheye-lens-studio/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">技术架构文档</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      // 1. Theme toggle
+      (function initThemeToggle() {
+        var btn = document.getElementById("theme-toggle");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          var isDark = document.documentElement.classList.toggle("dark");
+          document.documentElement.dataset.theme = isDark ? "dark" : "light";
+          try {
+            localStorage.setItem("fisheye_site_theme", isDark ? "dark" : "light");
+          } catch (e) {}
+        });
+      })();
+
+      // 2. Live GitHub Releases API loader (graceful fallback to v0.1.0)
+      (function fetchLatestRelease() {
+        var api = "https://api.github.com/repos/suanju/fisheye-lens-studio/releases/latest";
+        fetch(api, { headers: { Accept: "application/vnd.github+json" } })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (rel) {
+            if (!rel || !rel.tag_name) return;
+            var tag = rel.tag_name;
+            var navVer = document.getElementById("nav-version");
+            var dlVer = document.getElementById("dl-version");
+            var heroMeta = document.getElementById("hero-release-meta");
+            if (navVer) navVer.textContent = tag;
+            if (dlVer) dlVer.textContent = tag;
+
+            var assets = Array.isArray(rel.assets) ? rel.assets : [];
+            var zipAsset = assets.find(function (a) {
+              return /\.zip$/i.test(a.name);
+            });
+            var exeAsset = assets.find(function (a) {
+              return /fisheye-lens-studio.*\.exe$/i.test(a.name);
+            });
+            var shaAsset = assets.find(function (a) {
+              return /SHA256SUMS/i.test(a.name);
+            });
+
+            function fmtSize(bytes) {
+              if (!bytes) return "";
+              return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+            }
+
+            if (zipAsset) {
+              var heroBtn = document.getElementById("hero-download-btn");
+              var heroLabel = document.getElementById("hero-download-label");
+              if (heroBtn) heroBtn.href = zipAsset.browser_download_url;
+              if (heroLabel) heroLabel.textContent = "下载 Windows 便携版 (" + fmtSize(zipAsset.size) + ")";
+
+              var rowZip = document.getElementById("asset-zip");
+              if (rowZip) {
+                rowZip.href = zipAsset.browser_download_url;
+                rowZip.querySelector(".asset-name").textContent = zipAsset.name;
+                rowZip.querySelector(".asset-desc").textContent =
+                  "推荐 · 完整便携包（" + fmtSize(zipAsset.size) + "，含主程序、校验工具与驱动指南）";
+              }
+            }
+            if (exeAsset) {
+              var rowExe = document.getElementById("asset-exe");
+              if (rowExe) {
+                rowExe.href = exeAsset.browser_download_url;
+                rowExe.querySelector(".asset-name").textContent = exeAsset.name;
+                rowExe.querySelector(".asset-desc").textContent =
+                  "独立单文件桌面端可执行程序（" + fmtSize(exeAsset.size) + " · Windows x64）";
+              }
+            }
+            if (shaAsset) {
+              var rowSha = document.getElementById("asset-sha");
+              if (rowSha) {
+                rowSha.href = shaAsset.browser_download_url;
+                rowSha.querySelector(".asset-name").textContent = shaAsset.name;
+              }
+            }
+            if (heroMeta) {
+              heroMeta.textContent = "最新版本 " + tag + " · MIT 开源";
+            }
+          })
+          .catch(function () {});
+      })();
+
+      // 3. Interactive Real-Time WebGL2 Circular Fisheye Preview
+      (function initHeroWebGL() {
+        var canvas = document.getElementById("hero-webgl");
+        if (!canvas) return;
+
+        var state = {
+          fisheye: 1.45,
+          zoom: 1.12,
+          chroma: 0.35,
+          rimStyle: 0,
+          compare: false,
+        };
+
+        var slFisheye = document.getElementById("sl-fisheye");
+        var slZoom = document.getElementById("sl-zoom");
+        var slChroma = document.getElementById("sl-chroma");
+        var valFisheye = document.getElementById("val-fisheye");
+        var valZoom = document.getElementById("val-zoom");
+        var valChroma = document.getElementById("val-chroma");
+        var hudFormula = document.getElementById("hud-formula");
+        var btnCompare = document.getElementById("btn-compare");
+        var fpsEl = document.getElementById("gl-fps");
+
+        function syncLabels() {
+          valFisheye.textContent = state.fisheye.toFixed(2);
+          valZoom.textContent = state.zoom.toFixed(2) + "×";
+          valChroma.textContent = state.chroma.toFixed(2);
+          hudFormula.textContent =
+            "S = (exp(" +
+            state.fisheye.toFixed(2) +
+            "·t²) − 1) / (exp(" +
+            state.fisheye.toFixed(2) +
+            ") − 1) / " +
+            state.zoom.toFixed(2);
+        }
+
+        slFisheye.addEventListener("input", function () {
+          state.fisheye = parseFloat(slFisheye.value);
+          syncLabels();
+        });
+        slZoom.addEventListener("input", function () {
+          state.zoom = parseFloat(slZoom.value);
+          syncLabels();
+        });
+        slChroma.addEventListener("input", function () {
+          state.chroma = parseFloat(slChroma.value);
+          syncLabels();
+        });
+        btnCompare.addEventListener("click", function () {
+          state.compare = !state.compare;
+          btnCompare.setAttribute("aria-pressed", String(state.compare));
+        });
+
+        document.querySelectorAll(".rim-chip").forEach(function (chip) {
+          chip.addEventListener("click", function () {
+            document.querySelectorAll(".rim-chip").forEach(function (c) {
+              c.classList.remove("active");
+            });
+            chip.classList.add("active");
+            state.rimStyle = parseInt(chip.dataset.rim || "0", 10);
+          });
+        });
+
+        syncLabels();
+
+        var gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
+        if (!gl) {
+          var ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "#09090b";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "#a1a1aa";
+            ctx.font = "14px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("WebGL2 不可用，请点击上方按钮进入完整工作台", canvas.width / 2, canvas.height / 2);
+          }
+          return;
+        }
+
+        var vsSrc = `#version 300 es
+        const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+        out vec2 vUv;
+        void main() {
+          vec2 p = POS[gl_VertexID];
+          vUv = p * 0.5 + 0.5;
+          gl_Position = vec4(p, 0.0, 1.0);
+        }`;
+
+        var fsSrc = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 fragColor;
+
+        uniform vec2 uRes;
+        uniform float uTime;
+        uniform float uFisheye;
+        uniform float uZoom;
+        uniform float uChroma;
+        uniform int uRimStyle;
+        uniform int uCompare;
+
+        vec3 hsv2rgb(vec3 c) {
+          vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+          vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+          return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+        }
+
+        // Procedural studio test-card scene (sharp architectural grid + warm/cool studio key lights)
+        vec3 sampleStudioScene(vec2 uv) {
+          vec2 p = uv * 2.0 - 1.0;
+          float t = uTime * 0.55;
+
+          // Rich moody monochrome-to-studio lighting base
+          vec3 col = mix(vec3(0.08, 0.09, 0.12), vec3(0.18, 0.20, 0.25), smoothstep(-1.0, 1.0, -p.y));
+
+          // Animated dual key lights (warm tungsten + cool cyan broadcast rim light)
+          vec2 keyA = vec2(sin(t * 0.7) * 0.35 - 0.28, cos(t * 0.5) * 0.22 + 0.24);
+          vec2 keyB = vec2(cos(t * 0.6) * 0.35 + 0.32, sin(t * 0.8) * 0.25 - 0.18);
+          float gA = exp(-dot(p - keyA, p - keyA) * 3.4);
+          float gB = exp(-dot(p - keyB, p - keyB) * 3.8);
+          col += vec3(0.95, 0.72, 0.52) * gA * 0.65;
+          col += vec3(0.45, 0.74, 0.98) * gB * 0.60;
+
+          // Architectural studio calibration grid (makes fisheye curvature immediately intuitive)
+          vec2 g = abs(fract(uv * 10.0 - 0.5) - 0.5) / 0.032;
+          float grid = 1.0 - min(min(g.x, g.y), 1.0);
+          col = mix(col, vec3(0.86, 0.88, 0.92), grid * 0.36);
+
+          // Major axis crosshairs
+          float axis = smoothstep(0.012, 0.002, abs(p.x)) + smoothstep(0.012, 0.002, abs(p.y));
+          col += vec3(0.92, 0.94, 0.98) * clamp(axis, 0.0, 1.0) * 0.22;
+
+          // Concentric studio target rings & subtle subject silhouette
+          float d = length(p);
+          float rings = smoothstep(0.014, 0.003, abs(fract(d * 3.0) - 0.5));
+          col += vec3(1.0) * rings * 0.14;
+
+          // Center broadcast calibration medallion
+          float core = smoothstep(0.26, 0.24, d);
+          float coreRing = smoothstep(0.018, 0.004, abs(d - 0.25));
+          col = mix(col, vec3(0.11, 0.12, 0.15), core * 0.55);
+          col += vec3(0.98) * coreRing * 0.55;
+
+          // Color calibration bars near bottom
+          if (uv.y > 0.14 && uv.y < 0.21 && abs(p.x) < 0.56) {
+            float idx = floor((p.x + 0.56) / 1.12 * 6.0);
+            vec3 bar = hsv2rgb(vec3(idx / 6.0, 0.62, 0.88));
+            col = mix(col, bar, 0.82);
+          }
+
+          return col;
+        }
+
+        void main() {
+          vec2 uv = vUv;
+          float aspect = uRes.x / uRes.y;
+          vec2 centered = (uv - 0.5) * vec2(aspect, 1.0);
+
+          // Split compare left half shows flat source
+          if (uCompare == 1 && uv.x < 0.5) {
+            vec3 flatCol = sampleStudioScene(uv);
+            float divider = smoothstep(0.004, 0.0, abs(uv.x - 0.5));
+            fragColor = vec4(mix(flatCol, vec3(1.0), divider), 1.0);
+            return;
+          }
+
+          // Blurred darkened sides outside circular lens
+          vec3 sides = vec3(0.0);
+          for (int i = -2; i <= 2; i++) {
+            sides += sampleStudioScene(uv + vec2(float(i) * 0.018, float(i) * 0.011)) * 0.2;
+          }
+          sides *= 0.34;
+
+          float circleR = 0.455;
+          float r = length(centered);
+          float t = r / circleR;
+
+          // Smooth anti-aliased circle mask
+          float mask = 1.0 - smoothstep(1.0 - 0.018, 1.0 + 0.006, t);
+
+          vec3 lensCol = sides;
+          if (t < 1.04) {
+            float tc = min(t, 1.0);
+            float tt = tc * tc;
+            float k = max(uFisheye, 0.001);
+            float denom = exp(k) - 1.0;
+            float S = ((exp(k * tt) - 1.0) / denom) / max(uZoom, 0.1);
+
+            vec2 dir = (r > 1e-5) ? (centered / r) : vec2(0.0);
+            vec2 baseUv = vec2(0.5) + dir * (S * 0.48);
+
+            // Quadratic radial chromatic dispersion + 3-tap radial edge blur
+            float ca = uChroma * 0.016 * tt;
+            float eb = 0.008 * tt;
+            vec3 c0 = vec3(
+              sampleStudioScene(baseUv + dir * ca).r,
+              sampleStudioScene(baseUv).g,
+              sampleStudioScene(baseUv - dir * ca).b
+            );
+            vec3 c1 = sampleStudioScene(baseUv + dir * eb);
+            vec3 c2 = sampleStudioScene(baseUv - dir * eb);
+            lensCol = c0 * 0.62 + (c1 + c2) * 0.19;
+
+            // Quartic center vignette + classic barrel darkening
+            float vig = 1.0 - 0.36 * (tt * tt);
+            float rimDark = 1.0 - 0.55 * smoothstep(0.76, 1.0, tc);
+            lensCol *= vig * rimDark;
+
+            // Rim styles
+            float rimBand = smoothstep(0.84, 0.96, tc) * (1.0 - smoothstep(0.99, 1.02, tc));
+            float angle = atan(dir.y, dir.x);
+            if (uRimStyle == 1) {
+              // Rainbow prism dispersion ring
+              vec3 prism = hsv2rgb(vec3(fract(angle / 6.28318 + uTime * 0.12 + tc * 0.5), 0.78, 1.0));
+              lensCol += prism * rimBand * 0.72;
+            } else if (uRimStyle == 2) {
+              // Cyber plasma neon ring
+              float wave = 0.5 + 0.5 * sin(angle * 2.0 - uTime * 2.4);
+              vec3 neon = mix(vec3(0.13, 0.85, 0.95), vec3(0.96, 0.38, 0.72), wave);
+              float arc = smoothstep(0.91, 0.97, tc) * (1.0 - smoothstep(0.985, 1.005, tc));
+              lensCol += neon * (arc * 1.15 + rimBand * 0.35);
+            } else if (uRimStyle == 3) {
+              // Tactical radar reticle (72 ticks + rotating sweep)
+              float ticks = smoothstep(0.65, 0.92, abs(sin(angle * 36.0)));
+              float tickBand = smoothstep(0.88, 0.92, tc) * (1.0 - smoothstep(0.97, 0.995, tc));
+              float sweep = smoothstep(0.85, 1.0, cos(angle - uTime * 1.8));
+              vec3 hud = vec3(0.32, 0.95, 0.62);
+              lensCol += hud * (ticks * tickBand * 0.72 + sweep * rimBand * 0.45);
+            } else {
+              // Subtle machined lens highlight on classic rim
+              float glint = smoothstep(0.95, 0.985, tc) * (1.0 - smoothstep(0.992, 1.01, tc));
+              lensCol += vec3(0.75) * glint * 0.18;
+            }
+          }
+
+          vec3 finalCol = mix(sides, lensCol, mask);
+          if (uCompare == 1) {
+            float divider = smoothstep(0.004, 0.0, abs(uv.x - 0.5));
+            finalCol = mix(finalCol, vec3(1.0), divider);
+          }
+
+          fragColor = vec4(finalCol, 1.0);
+        }`;
+
+        function compile(type, src) {
+          var s = gl.createShader(type);
+          gl.shaderSource(s, src);
+          gl.compileShader(s);
+          return s;
+        }
+
+        var prog = gl.createProgram();
+        gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+        gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+        gl.linkProgram(prog);
+        gl.useProgram(prog);
+
+        var vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+
+        var uRes = gl.getUniformLocation(prog, "uRes");
+        var uTime = gl.getUniformLocation(prog, "uTime");
+        var uFisheye = gl.getUniformLocation(prog, "uFisheye");
+        var uZoom = gl.getUniformLocation(prog, "uZoom");
+        var uChroma = gl.getUniformLocation(prog, "uChroma");
+        var uRimStyle = gl.getUniformLocation(prog, "uRimStyle");
+        var uCompare = gl.getUniformLocation(prog, "uCompare");
+
+        var frames = 0;
+        var lastFpsTick = performance.now();
+
+        function resize() {
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          var w = Math.max(320, Math.floor(canvas.clientWidth * dpr));
+          var h = Math.max(200, Math.floor(canvas.clientHeight * dpr));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+            gl.viewport(0, 0, w, h);
+          }
+        }
+
+        function frame(now) {
+          resize();
+          gl.uniform2f(uRes, canvas.width, canvas.height);
+          gl.uniform1f(uTime, now * 0.001);
+          gl.uniform1f(uFisheye, state.fisheye);
+          gl.uniform1f(uZoom, state.zoom);
+          gl.uniform1f(uChroma, state.chroma);
+          gl.uniform1i(uRimStyle, state.rimStyle);
+          gl.uniform1i(uCompare, state.compare ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          frames++;
+          if (now - lastFpsTick >= 800) {
+            var fps = Math.round((frames * 1000) / (now - lastFpsTick));
+            if (fpsEl) fpsEl.textContent = fps + " FPS";
+            frames = 0;
+            lastFpsTick = now;
+          }
+          requestAnimationFrame(frame);
+        }
+
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>
