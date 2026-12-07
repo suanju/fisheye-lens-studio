@@ -1,0 +1,118 @@
+name: Release Windows Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build embedded frontend assets
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Generate Windows resource (.syso) files
+        shell: pwsh
+        run: |
+          go run ./tools/winresgen -arch amd64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out rsrc_windows_amd64.syso
+          go run ./tools/winresgen -arch amd64 -icon build/windows/icon.ico -manifest build/windows/vcam_verify.exe.manifest -info build/windows/vcam_verify_info.json -out cmd/vcam_verify/rsrc_windows_amd64.syso
+
+      - name: Run Go unit tests
+        run: go test -v ./...
+
+      - name: Build production Windows x64 binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go build -tags production -ldflags="-s -w -H windowsgui" -o bin/fisheye-lens-studio.exe .
+          go build -ldflags="-s -w" -o bin/vcam_verify.exe ./cmd/vcam_verify
+
+      - name: Package release archive & SHA256 checksums
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $dist = "release-dist"
+          $bundleDir = Join-Path $dist "fisheye-lens-studio-$tag-windows-amd64"
+          New-Item -ItemType Directory -Force -Path (Join-Path $bundleDir "drivers") | Out-Null
+
+          Copy-Item "bin/fisheye-lens-studio.exe" $bundleDir
+          Copy-Item "bin/vcam_verify.exe" $bundleDir
+          Copy-Item "README.md" $bundleDir
+          Copy-Item "LICENSE" $bundleDir
+          Copy-Item "drivers/README.md" (Join-Path $bundleDir "drivers/README.md")
+
+          $zipPath = Join-Path $dist "fisheye-lens-studio-$tag-windows-amd64.zip"
+          Compress-Archive -Path "$bundleDir\*" -DestinationPath $zipPath -Force
+
+          $standaloneApp = Join-Path $dist "fisheye-lens-studio-$tag-windows-amd64.exe"
+          $standaloneVerify = Join-Path $dist "vcam_verify-$tag-windows-amd64.exe"
+          Copy-Item "bin/fisheye-lens-studio.exe" $standaloneApp
+          Copy-Item "bin/vcam_verify.exe" $standaloneVerify
+
+          $files = @($zipPath, $standaloneApp, $standaloneVerify)
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path -Leaf $f)"
+          }
+          $lines | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+          Get-ChildItem $dist -File | Select-Object Name, Length
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Fisheye Lens Studio ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            release-dist/fisheye-lens-studio-${{ steps.meta.outputs.tag }}-windows-amd64.zip
+            release-dist/fisheye-lens-studio-${{ steps.meta.outputs.tag }}-windows-amd64.exe
+            release-dist/vcam_verify-${{ steps.meta.outputs.tag }}-windows-amd64.exe
+            release-dist/SHA256SUMS.txt
