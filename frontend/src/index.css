@@ -1,0 +1,193 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 苹果苹方字体（来源于 refinec/PingFangSC woff2 字体包），按字重映射消除 Windows 伪粗体锯齿 */
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Regular.woff2") format("woff2");
+  font-weight: 100 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Semibold.woff2") format("woff2");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    /* 克制单色亮色导播台色板：高对比纸白与精密灰阶层次，延续工业级导播美学 */
+    --background: 0 0% 98%;
+    --foreground: 240 6% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 6% 10%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 6% 10%;
+    --primary: 240 6% 10%;
+    --primary-foreground: 0 0% 98%;
+    --secondary: 240 5% 94%;
+    --secondary-foreground: 240 6% 14%;
+    --muted: 240 5% 94%;
+    --muted-foreground: 240 4% 44%;
+    --accent: 240 5% 91%;
+    --accent-foreground: 240 6% 10%;
+    --destructive: 0 72% 46%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 6% 88%;
+    --input: 240 6% 86%;
+    --ring: 240 5% 34%;
+    --radius: 0.5rem;
+    --scrollbar-thumb: rgba(113, 113, 122, 0.28);
+    --scrollbar-thumb-hover: rgba(82, 82, 91, 0.48);
+    --spotlight-glow: rgba(24, 24, 27, 0.038);
+    --spotlight-rim: rgba(24, 24, 27, 0.14);
+    color-scheme: light;
+  }
+
+  .dark {
+    /* 克制单色暗黑导播台色板：以中性灰阶与高对比黑白层次为主 */
+    --background: 240 6% 4%;
+    --foreground: 0 0% 96%;
+    --card: 240 5% 7%;
+    --card-foreground: 0 0% 96%;
+    --popover: 240 5% 8%;
+    --popover-foreground: 0 0% 96%;
+    --primary: 0 0% 94%;
+    --primary-foreground: 240 6% 6%;
+    --secondary: 240 4% 13%;
+    --secondary-foreground: 0 0% 94%;
+    --muted: 240 4% 12%;
+    --muted-foreground: 240 4% 58%;
+    --accent: 240 4% 16%;
+    --accent-foreground: 0 0% 96%;
+    --destructive: 0 54% 42%;
+    --destructive-foreground: 0 0% 96%;
+    --border: 240 4% 16%;
+    --input: 240 4% 16%;
+    --ring: 0 0% 72%;
+    --radius: 0.5rem;
+    --scrollbar-thumb: rgba(113, 113, 122, 0.28);
+    --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
+    --spotlight-glow: rgba(255, 255, 255, 0.045);
+    --spotlight-rim: rgba(255, 255, 255, 0.12);
+    color-scheme: dark;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body {
+    @apply bg-background text-foreground font-sans;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  /* 主题切换原子帧快照期间临时禁用所有零散子元素 CSS transition，
+     确保旧/新主题两帧纹理 100% 同步定格，消除按钮、边框与文字滞后拖影 */
+  html.theme-switching-instant,
+  html.theme-switching-instant *,
+  html.theme-switching-instant *::before,
+  html.theme-switching-instant *::after {
+    transition: none !important;
+  }
+
+  /* 基于 Chromium / WebView2 View Transitions API 的纯 GPU 合成层交叉淡入：
+     旧纹理静止垫底，新纹理以单张 GPU 纹理做 0→1 透明溶解，零主线程重绘、零 60FPS 掉帧 */
+  ::view-transition-group(root) {
+    animation-duration: 220ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html.theme-vt-fade::view-transition-old(root) {
+    animation: none;
+    mix-blend-mode: normal;
+    z-index: 1;
+  }
+
+  html.theme-vt-fade::view-transition-new(root) {
+    animation: theme-vt-dissolve 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    mix-blend-mode: normal;
+    z-index: 2;
+  }
+
+  @keyframes theme-vt-dissolve {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(root),
+    html.theme-vt-fade::view-transition-old(root),
+    html.theme-vt-fade::view-transition-new(root) {
+      animation: none !important;
+    }
+  }
+
+  /* 全局极细自适应滚动条，兼顾亮色与暗色桌面质感 */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+}
+
+@layer utilities {
+  /* Wails v3 无边框窗口拖拽热区与交互排除区 */
+  .window-drag-region {
+    --wails-draggable: drag;
+  }
+
+  .window-no-drag,
+  .window-drag-region button,
+  .window-drag-region a,
+  .window-drag-region input,
+  .window-drag-region select,
+  .window-drag-region [role="button"] {
+    --wails-draggable: no-drag;
+  }
+
+  /* 完全隐藏滚动条（用于预设画廊等横向滚动条带） */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
