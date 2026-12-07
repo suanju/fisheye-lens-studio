@@ -1,0 +1,32 @@
+version: '3'
+
+info:
+  companyName: "Fisheye Studio"
+  productName: "Fisheye Lens Studio"
+  productIdentifier: "com.fisheyestudio.desktop"
+  description: "小圆镜光学鱼眼合成器与虚拟摄像头桌面工作台"
+  copyright: "Copyright (c) 2026 Fisheye Studio"
+  comments: "基于 Wails v3、Tailwind CSS 与 shadcn/ui 构建"
+  version: "0.1.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 500
+  ignore:
+    dir:
+      - .git
+      - .task
+      - bin
+      - frontend
+      - recordings
+    file:
+      - .DS_Store
+      - .gitignore
+  execute:
+    go_mod:
+      - cmd: wails3 generate bindings -d frontend/bindings
+        type: blocking
+    frontend:
+      - cmd: pnpm --dir frontend run dev
+        type: background
