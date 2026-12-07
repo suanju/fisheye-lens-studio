@@ -1,0 +1,31 @@
+# Binaries & build outputs
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+!drivers/**/*.dll
+
+# Wails & Task runner cache
+.task/
+frontend/dist/
+
+# Node dependencies
+frontend/node_modules/
+.pnpm-store/
+
+# Recordings, snapshots & temporary debug logs
+recordings/
+snapshots/
+release-dist/
+_site/
+*.log
+*.tmp
+
+# IDE & OS metadata
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

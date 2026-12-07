@@ -1,0 +1,58 @@
+version: '3'
+
+vars:
+  APP_NAME: "fisheye-lens-studio"
+  VERIFY_APP_NAME: "vcam_verify"
+  BIN_DIR: "bin"
+
+tasks:
+  install:frontend:
+    desc: "使用 pnpm 安装前端依赖"
+    dir: frontend
+    cmds:
+      - pnpm install
+
+  build:frontend:
+    desc: "执行 TypeScript 类型检查并构建 React + Tailwind + shadcn/ui 前端产物"
+    dir: frontend
+    cmds:
+      - pnpm run build
+
+  generate:bindings:
+    desc: "生成 Wails v3 TypeScript 服务绑定代码"
+    cmds:
+      - wails3 generate bindings -d frontend/bindings
+
+  generate:syso:
+    desc: "生成 Windows 可执行文件资源 (.syso)，嵌入品牌 Logo 图标、版本元信息与高 DPI 清单"
+    cmds:
+      - go run ./tools/winresgen -arch amd64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out rsrc_windows_amd64.syso
+      - go run ./tools/winresgen -arch arm64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out rsrc_windows_arm64.syso
+      - go run ./tools/winresgen -arch amd64 -icon build/windows/icon.ico -manifest build/windows/vcam_verify.exe.manifest -info build/windows/vcam_verify_info.json -out cmd/vcam_verify/rsrc_windows_amd64.syso
+      - go run ./tools/winresgen -arch arm64 -icon build/windows/icon.ico -manifest build/windows/vcam_verify.exe.manifest -info build/windows/vcam_verify_info.json -out cmd/vcam_verify/rsrc_windows_arm64.syso
+
+  dev:
+    desc: "启动 Wails v3 桌面端热重载开发模式"
+    cmds:
+      - wails3 dev -config ./build/config.yml
+
+  build:
+    desc: "构建生产环境 Windows 桌面可执行文件（含品牌图标与文件版本信息）"
+    deps:
+      - build:frontend
+      - generate:syso
+    cmds:
+      - go build -tags production -ldflags="-s -w -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .
+
+  build:vcam-verify:
+    desc: "构建虚拟摄像头共享内存校验工具（含品牌图标与文件版本信息）"
+    deps:
+      - generate:syso
+    cmds:
+      - go build -ldflags="-s -w" -o {{.BIN_DIR}}/{{.VERIFY_APP_NAME}}.exe ./cmd/vcam_verify
+
+  build:all:
+    desc: "构建全部 Windows 可执行产物"
+    deps:
+      - build
+      - build:vcam-verify
