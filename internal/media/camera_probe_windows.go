@@ -18,6 +18,7 @@ const (
 	// Windows 内核流 / DirectShow 设备接口类别标准 GUID
 	ksCategoryVideoCamera = "{e5323777-f976-4f5b-9b55-b94699c46e44}" // KSCATEGORY_VIDEO_CAMERA
 	ksCategoryCapture     = "{65e8773d-8f56-11d0-a3b9-00a0c9223196}" // KSCATEGORY_CAPTURE
+	clsidVideoInputCat    = "{860BB310-5D01-11D0-BD3B-00A0C911CE86}" // CLSID_VideoInputDeviceCategory
 
 	deviceClassesRegPath = `SYSTEM\CurrentControlSet\Control\DeviceClasses`
 	pnpEnumRegPath       = `SYSTEM\CurrentControlSet\Enum`
@@ -87,6 +88,10 @@ func probeNativeVideoDevices() []model.DirectShowDevice {
 		found = append(found, probeFallbackPnPCameras()...)
 	}
 
+	// 追加探测 Windows 注册表中所有用户态 DirectShow 虚拟摄像头滤镜（含 64/32 位与当前用户注册项），
+	// 用于精准识别 OBS Virtual Camera、UnityCapture、Insta360 Virtual Camera、WebcastMate 等虚拟源。
+	found = append(found, probeDirectShowVirtualFilters()...)
+
 	return DeduplicateDirectShowDevices(found)
 }
 
@@ -123,9 +128,13 @@ func inspectDeviceClassEntry(catKey registry.Key, entryName string, alwaysVideo 
 		return model.DirectShowDevice{}, false
 	}
 
+	isVirtual, kind, backend := ClassifyVideoDevice(friendlyName, deviceInstance, "", "", false)
 	return model.DirectShowDevice{
 		Name:            friendlyName,
 		AlternativeName: deviceInstance,
+		IsVirtual:       isVirtual,
+		DeviceKind:      kind,
+		OutputBackend:   backend,
 	}, true
 }
 
@@ -290,12 +299,108 @@ func probeFallbackPnPCameras() []model.DirectShowDevice {
 			}
 			name, class, classGUID, service := readPnPEnumMetadata(deviceInstance)
 			if name != "" && isVideoCaptureInterface(nil, class, classGUID, service) {
+				isVirtual, kind, backend := ClassifyVideoDevice(name, deviceInstance, "", "", false)
 				out = append(out, model.DirectShowDevice{
 					Name:            name,
 					AlternativeName: deviceInstance,
+					IsVirtual:       isVirtual,
+					DeviceKind:      kind,
+					OutputBackend:   backend,
 				})
 			}
 		}
 	}
 	return out
+}
+
+// probeDirectShowVirtualFilters 枚举 Windows CLSID_VideoInputDeviceCategory 下注册的 DirectShow 视频输入滤镜，
+// 提取 FriendlyName、CLSID 与 InprocServer32 DLL 路径，以 OS 级确定性区分各类虚拟摄像头。
+func probeDirectShowVirtualFilters() []model.DirectShowDevice {
+	type regRoot struct {
+		base registry.Key
+		path string
+	}
+	roots := []regRoot{
+		{base: registry.LOCAL_MACHINE, path: `SOFTWARE\Classes\CLSID\` + clsidVideoInputCat + `\Instance`},
+		{base: registry.LOCAL_MACHINE, path: `SOFTWARE\WOW6432Node\Classes\CLSID\` + clsidVideoInputCat + `\Instance`},
+		{base: registry.CURRENT_USER, path: `Software\Classes\CLSID\` + clsidVideoInputCat + `\Instance`},
+	}
+
+	var out []model.DirectShowDevice
+	for _, root := range roots {
+		catKey, err := registry.OpenKey(root.base, root.path, registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		subNames, err := catKey.ReadSubKeyNames(-1)
+		if err != nil {
+			_ = catKey.Close()
+			continue
+		}
+		for _, sub := range subNames {
+			instKey, openErr := registry.OpenKey(catKey, sub, registry.QUERY_VALUE)
+			if openErr != nil {
+				continue
+			}
+			friendlyName, _, _ := instKey.GetStringValue("FriendlyName")
+			clsid, _, _ := instKey.GetStringValue("CLSID")
+			_ = instKey.Close()
+
+			friendlyName = strings.TrimSpace(friendlyName)
+			clsid = strings.TrimSpace(clsid)
+			if clsid == "" && strings.HasPrefix(sub, "{") && strings.HasSuffix(sub, "}") {
+				clsid = sub
+			}
+			if friendlyName == "" {
+				continue
+			}
+
+			driverPath := lookupCLSIDDriverPath(clsid)
+			lowerDriver := strings.ToLower(driverPath)
+			if strings.HasSuffix(lowerDriver, `\ksproxy.ax`) || lowerDriver == "ksproxy.ax" {
+				// ksproxy.ax 为 WDM 物理设备代理，由 PnP 分支负责探测
+				continue
+			}
+
+			isVirtual, kind, backend := ClassifyVideoDevice(friendlyName, "", clsid, driverPath, true)
+			out = append(out, model.DirectShowDevice{
+				Name:            friendlyName,
+				AlternativeName: clsid,
+				IsVirtual:       isVirtual,
+				DeviceKind:      kind,
+				CLSID:           clsid,
+				DriverPath:      driverPath,
+				OutputBackend:   backend,
+			})
+		}
+		_ = catKey.Close()
+	}
+	return out
+}
+
+func lookupCLSIDDriverPath(clsid string) string {
+	if clsid == "" {
+		return ""
+	}
+	candidates := []struct {
+		base registry.Key
+		path string
+	}{
+		{base: registry.CLASSES_ROOT, path: `CLSID\` + clsid + `\InprocServer32`},
+		{base: registry.LOCAL_MACHINE, path: `SOFTWARE\WOW6432Node\Classes\CLSID\` + clsid + `\InprocServer32`},
+		{base: registry.CURRENT_USER, path: `Software\Classes\CLSID\` + clsid + `\InprocServer32`},
+	}
+	for _, c := range candidates {
+		k, err := registry.OpenKey(c.base, c.path, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		val, _, valErr := k.GetStringValue("")
+		_ = k.Close()
+		val = strings.TrimSpace(val)
+		if valErr == nil && val != "" {
+			return val
+		}
+	}
+	return ""
 }

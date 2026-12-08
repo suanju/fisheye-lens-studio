@@ -42,7 +42,7 @@ func ProbeNativeVideoDevices() []model.DirectShowDevice {
 }
 
 // DeduplicateDirectShowDevices 按发现顺序对重复设备名去重，
-// 并在后续条目存在更完整 AlternativeName 时自动补全。
+// 并自动合并最完整的 PnP 路径、DirectShow CLSID、驱动 DLL 路径与精确虚拟设备分类。
 func DeduplicateDirectShowDevices(devices []model.DirectShowDevice) []model.DirectShowDevice {
 	if len(devices) == 0 {
 		return nil
@@ -55,20 +55,75 @@ func DeduplicateDirectShowDevices(devices []model.DirectShowDevice) []model.Dire
 			continue
 		}
 		alt := strings.TrimSpace(dev.AlternativeName)
+		clsid := strings.TrimSpace(dev.CLSID)
+		driverPath := strings.TrimSpace(dev.DriverPath)
+		kind := strings.TrimSpace(dev.DeviceKind)
+		isVirtual := dev.IsVirtual
+		backend := strings.TrimSpace(dev.OutputBackend)
+
+		if kind == "" {
+			isVirtual, kind, backend = ClassifyVideoDevice(name, alt, clsid, driverPath, clsid != "")
+		}
+
 		key := strings.ToLower(name)
 		if idx, exists := indexByKey[key]; exists {
-			if out[idx].AlternativeName == "" && alt != "" {
-				out[idx].AlternativeName = alt
+			existing := &out[idx]
+			if existing.AlternativeName == "" && alt != "" {
+				existing.AlternativeName = alt
+			} else if alt != "" && IsHardwarePnPInstance(alt) && !IsHardwarePnPInstance(existing.AlternativeName) {
+				existing.AlternativeName = alt
+			}
+			if existing.CLSID == "" && clsid != "" {
+				existing.CLSID = clsid
+			}
+			if existing.DriverPath == "" && driverPath != "" {
+				existing.DriverPath = driverPath
+			}
+			if existing.OutputBackend == "" && backend != "" {
+				existing.OutputBackend = backend
+			}
+			// 若已有条目来自硬件 PnP 物理设备且新条目不是更具体的已知虚拟类型，保留物理设备属性；
+			// 否则当新条目携带更明确的虚拟分类（如 self-output / privacy / companion / DirectShow CLSID）时升级分类。
+			if deviceKindSpecificity(kind) > deviceKindSpecificity(existing.DeviceKind) &&
+				!(existing.DeviceKind == model.DeviceKindPhysical && IsHardwarePnPInstance(existing.AlternativeName) && kind == model.DeviceKindThirdPartyVirtual) {
+				existing.DeviceKind = kind
+				existing.IsVirtual = isVirtual
+			} else if isVirtual && !existing.IsVirtual && !IsHardwarePnPInstance(existing.AlternativeName) {
+				existing.IsVirtual = true
+				existing.DeviceKind = kind
 			}
 			continue
 		}
+
 		indexByKey[key] = len(out)
 		out = append(out, model.DirectShowDevice{
 			Name:            name,
 			AlternativeName: alt,
+			IsVirtual:       isVirtual,
+			DeviceKind:      kind,
+			CLSID:           clsid,
+			DriverPath:      driverPath,
+			OutputBackend:   backend,
 		})
 	}
 	return out
+}
+
+func deviceKindSpecificity(kind string) int {
+	switch kind {
+	case model.DeviceKindSelfOutput:
+		return 5
+	case model.DeviceKindPrivacyPlaceholder:
+		return 4
+	case model.DeviceKindCompanionVirtual:
+		return 3
+	case model.DeviceKindThirdPartyVirtual:
+		return 2
+	case model.DeviceKindPhysical:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // ProbeEncodersAndDevices 探测本机 FFmpeg 编码器、硬件解码加速器与 Windows DirectShow 视频采集设备。
@@ -113,7 +168,8 @@ func ProbeEncodersAndDevices() (ffmpegPath string, available bool, encoders []st
 	}
 	hwAccels = append(hwAccels, "software")
 
-	// 3. 探测 Windows DirectShow 视频采集设备
+	// 3. 探测 Windows DirectShow 视频采集设备（优先保留原生 PnP 与 CLSID 元数据）
+	devices = append(devices, nativeDevices...)
 	dshowCmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy")
 	var stderr bytes.Buffer
 	dshowCmd.Stderr = &stderr
@@ -127,7 +183,6 @@ func ProbeEncodersAndDevices() (ffmpegPath string, available bool, encoders []st
 			})
 		}
 	}
-	devices = append(devices, nativeDevices...)
 	devices = DeduplicateDirectShowDevices(devices)
 
 	return ffmpegPath, true, encoders, hwAccels, devices

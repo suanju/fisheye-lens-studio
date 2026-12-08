@@ -328,3 +328,226 @@ func TestEndToEndHubToVirtualCamSharedMem(t *testing.T) {
 		report.Width, report.Height, telemetry.FramesSent, report.FramesAdvanced, report.ObservedFPS,
 		report.CenterMeanLuma, report.RimMeanLuma, report.CornerSideMeanLuma)
 }
+
+func TestHighThroughput1080p60NV12WebSocket(t *testing.T) {
+	hub, err := frameserver.NewHub()
+	if err != nil {
+		t.Fatalf("NewHub failed: %v", err)
+	}
+	defer hub.Close()
+
+	const (
+		width  = 1080
+		height = 1920
+		frames = 60
+	)
+
+	var recvCount atomic.Uint32
+	hub.AddConsumer(func(w, h int, format uint8, _ uint32, payload []byte, _ uint64) {
+		if w == width && h == height && format == virtualcam.FrameFormatNV12 && len(payload) == width*height*3/2 {
+			recvCount.Add(1)
+		}
+	})
+
+	// 直接走 /push 本地回环二进制通道与 WebSocket 通道分别验证 1080×1920 NV12 (3.11MB/帧) 高吞吐能力
+	payload := make([]byte, width*height*3/2)
+	for i := range payload {
+		payload[i] = byte(i & 0xff)
+	}
+	pkt := buildFramePacket(width, height, virtualcam.FrameFormatNV12, 1, payload)
+
+	// 1. 验证二进制 WebSocket 连续接收 1080×1920 NV12 帧的零丢帧完整性
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsConn, _, err := websocket.Dial(ctx, hub.WSURL(), nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial failed: %v", err)
+	}
+	defer wsConn.CloseNow()
+
+	for seq := uint32(1); seq <= 10; seq++ {
+		binary.LittleEndian.PutUint32(pkt[12:16], seq)
+		if err := wsConn.Write(ctx, websocket.MessageBinary, pkt); err != nil {
+			t.Fatalf("ws write frame %d failed: %v", seq, err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for recvCount.Load() < 10 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if recvCount.Load() != 10 {
+		t.Fatalf("expected 10 received 1080x1920 NV12 WebSocket frames, got %d", recvCount.Load())
+	}
+
+	// 2. 验证服务端处理 60 帧 1080×1920 NV12 原始二进制帧的吞吐速率远超 60 FPS（无 4KB 客户端写放大干扰）
+	hub.ResetWindow()
+	recvCount.Store(0)
+	pushURL := strings.Replace(hub.WSURL(), "ws://", "http://", 1)
+	pushURL = strings.Replace(pushURL, "/ws/frames", "/push", 1)
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	start := time.Now()
+	for seq := uint32(1); seq <= frames; seq++ {
+		binary.LittleEndian.PutUint32(pkt[12:16], seq)
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, pushURL, bytes.NewReader(pkt))
+		if reqErr != nil {
+			t.Fatalf("NewRequest failed: %v", reqErr)
+		}
+		req.Header.Set("X-Frame-Token", hub.Token())
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("HTTP push frame %d failed: %v", seq, doErr)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("unexpected HTTP push status %d", resp.StatusCode)
+		}
+	}
+	elapsed := time.Since(start)
+	if recvCount.Load() != frames {
+		t.Fatalf("expected %d received 1080x1920 NV12 frames, got %d", frames, recvCount.Load())
+	}
+	fps := float64(frames) / elapsed.Seconds()
+	t.Logf("1080x1920 NV12 Hub throughput: %d frames in %v (%.1f FPS)", frames, elapsed, fps)
+	if fps < 60.0 {
+		t.Fatalf("expected 1080x1920 NV12 Hub throughput >= 60 FPS, got %.1f FPS", fps)
+	}
+}
+
+func TestChunked64KBWebSocketAndSeqOrdering(t *testing.T) {
+	hub, err := frameserver.NewHub()
+	if err != nil {
+		t.Fatalf("NewHub failed: %v", err)
+	}
+	defer hub.Close()
+
+	const (
+		width  = 1080
+		height = 1920
+	)
+	var receivedSeqs []uint32
+	var recvCount atomic.Uint32
+	hub.AddConsumer(func(w, h int, format uint8, seq uint32, payload []byte, _ uint64) {
+		if w == width && h == height && format == virtualcam.FrameFormatNV12 && len(payload) == width*height*3/2 {
+			// 校验首尾字节确保 64KB 分片无偏移错位
+			if payload[0] == byte(seq&0xff) && payload[len(payload)-1] == byte((seq*7)&0xff) {
+				receivedSeqs = append(receivedSeqs, seq)
+				recvCount.Add(1)
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ws1, _, err := websocket.Dial(ctx, hub.WSURL(), nil)
+	if err != nil {
+		t.Fatalf("ws1 dial failed: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	ws2, _, err := websocket.Dial(ctx, hub.WSURL(), nil)
+	if err != nil {
+		t.Fatalf("ws2 dial failed: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	sendChunked := func(conn *websocket.Conn, seq uint32) {
+		payload := make([]byte, width*height*3/2)
+		payload[0] = byte(seq & 0xff)
+		payload[len(payload)-1] = byte((seq * 7) & 0xff)
+		pkt := buildFramePacket(width, height, virtualcam.FrameFormatNV12, seq, payload)
+		const chunk = 65536
+		for off := 0; off < len(pkt); off += chunk {
+			end := off + chunk
+			if end > len(pkt) {
+				end = len(pkt)
+			}
+			if wErr := conn.Write(ctx, websocket.MessageBinary, pkt[off:end]); wErr != nil {
+				t.Fatalf("chunked ws write seq=%d failed: %v", seq, wErr)
+			}
+		}
+	}
+
+	// 连续通过 2 条连接发送 64KB 分片帧：seq 1, 2, 4 均应接收，随后迟到的 seq 3 应被保序丢弃，再发 seq 5 接收
+	sendChunked(ws1, 1)
+	sendChunked(ws2, 2)
+	sendChunked(ws2, 4)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for recvCount.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if recvCount.Load() != 3 {
+		t.Fatalf("expected 3 chunked frames before out-of-order test, got %d", recvCount.Load())
+	}
+
+	// 模拟 Worker1 稍晚投递旧序号 seq=3（应被保序保护跳过）
+	sendChunked(ws1, 3)
+	sendChunked(ws1, 5)
+	deadline = time.Now().Add(3 * time.Second)
+	for recvCount.Load() < 4 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if recvCount.Load() != 4 {
+		t.Fatalf("expected 4 total ordered frames (skipping late seq=3), got %d (seqs=%v)", recvCount.Load(), receivedSeqs)
+	}
+	want := []uint32{1, 2, 4, 5}
+	for i, w := range want {
+		if receivedSeqs[i] != w {
+			t.Fatalf("unexpected received seq order: got %v, want %v", receivedSeqs, want)
+		}
+	}
+}
+
+func TestLoopbackBridgeEndpointsAuthAndContent(t *testing.T) {
+	hub, err := frameserver.NewHub()
+	if err != nil {
+		t.Fatalf("NewHub failed: %v", err)
+	}
+	defer hub.Close()
+
+	bridgeURL := hub.BridgeURL()
+	if !strings.HasPrefix(bridgeURL, "http://127.0.0.1:") || !strings.Contains(bridgeURL, "/bridge?token=") {
+		t.Fatalf("unexpected BridgeURL: %q", bridgeURL)
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	// Wrong token rejected with 401
+	badURL := strings.Replace(bridgeURL, hub.Token(), "invalid-token", 1)
+	respBad, err := client.Get(badURL)
+	if err != nil {
+		t.Fatalf("GET bad bridge url failed: %v", err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong bridge token, got %d", respBad.StatusCode)
+	}
+
+	// Valid bridge HTML
+	respHTML, err := client.Get(bridgeURL)
+	if err != nil {
+		t.Fatalf("GET bridge HTML failed: %v", err)
+	}
+	defer respHTML.Body.Close()
+	if respHTML.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for bridge HTML, got %d", respHTML.StatusCode)
+	}
+	var htmlBuf bytes.Buffer
+	_, _ = htmlBuf.ReadFrom(respHTML.Body)
+	if !strings.Contains(htmlBuf.String(), "SharedWorker") || !strings.Contains(htmlBuf.String(), "/bridge-worker.js") {
+		t.Fatalf("bridge HTML missing SharedWorker bootstrap")
+	}
+
+	// Valid bridge worker JS
+	workerURL := strings.Replace(bridgeURL, "/bridge?", "/bridge-worker.js?", 1)
+	respJS, err := client.Get(workerURL)
+	if err != nil {
+		t.Fatalf("GET bridge worker JS failed: %v", err)
+	}
+	defer respJS.Body.Close()
+	if respJS.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for bridge worker JS, got %d", respJS.StatusCode)
+	}
+}
