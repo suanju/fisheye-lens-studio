@@ -14,6 +14,7 @@ import (
 
 	"fisheye_lens/internal/model"
 	"fisheye_lens/internal/shader"
+	"fisheye_lens/internal/storage"
 )
 
 type presetStoreFileV2 struct {
@@ -32,6 +33,8 @@ type PresetExportEnvelope struct {
 // PresetService 负责管理内置与自定义光学预设、JSON 导入导出、OBS .shader 生成以及 PNG 快照保存。
 type PresetService struct {
 	mu                sync.RWMutex
+	store             *storage.Store
+	ownsStore         bool
 	storagePath       string
 	legacyStoragePath string
 	presets           []model.Preset
@@ -39,17 +42,18 @@ type PresetService struct {
 }
 
 func NewPresetService() *PresetService {
-	cfgDir, err := os.UserConfigDir()
-	if err != nil {
-		cfgDir = "."
-	}
-	return newPresetServiceWithDir(filepath.Join(cfgDir, "FisheyeLensStudio"))
+	return newPresetServiceWithDir(storage.DefaultConfigDir())
 }
 
-func newPresetServiceWithDir(dir string) *PresetService {
-	_ = os.MkdirAll(dir, 0o755)
-
+// NewPresetServiceWithStore 复用应用共享的 SQLite 数据库实例管理光学预设与收藏状态。
+func NewPresetServiceWithStore(store *storage.Store) *PresetService {
+	dir := storage.DefaultConfigDir()
+	if store != nil && store.Dir() != "" {
+		dir = store.Dir()
+	}
 	svc := &PresetService{
+		store:             store,
+		ownsStore:         false,
 		storagePath:       filepath.Join(dir, "presets_v2.json"),
 		legacyStoragePath: filepath.Join(dir, "presets.json"),
 		presets:           builtInPresets(),
@@ -58,8 +62,35 @@ func newPresetServiceWithDir(dir string) *PresetService {
 	return svc
 }
 
+func newPresetServiceWithDir(dir string) *PresetService {
+	_ = os.MkdirAll(dir, 0o755)
+	st, _ := storage.OpenDir(dir)
+
+	svc := &PresetService{
+		store:             st,
+		ownsStore:         st != nil,
+		storagePath:       filepath.Join(dir, "presets_v2.json"),
+		legacyStoragePath: filepath.Join(dir, "presets.json"),
+		presets:           builtInPresets(),
+	}
+	svc.loadPersistedState()
+	return svc
+}
+
+func (s *PresetService) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ownsStore && s.store != nil {
+		err := s.store.Close()
+		s.store = nil
+		return err
+	}
+	return nil
+}
+
 func builtInPresets() []model.Preset {
-	base := model.DefaultFisheyeParams()
+	cateyeDefault := model.DefaultFisheyeParams()
+	base := model.ClassicFisheyeParams()
 
 	galleryWhite := base
 	galleryWhite.SidesMode = "white"
@@ -257,6 +288,17 @@ func builtInPresets() []model.Preset {
 
 	now := time.Now().Format(time.RFC3339)
 	return []model.Preset{
+		{
+			ID:          "builtin-clipon-cateye",
+			Name:        "抖音外置大猫眼鱼眼",
+			Description: "1:1 复刻实体外置广角鱼眼镜头：超大满幅圆径、暖琥珀→冰蓝光学色散、玻璃斜边内反光与柔焦暗调镜筒",
+			Category:    "classic",
+			Tags:        []string{"默认推荐", "实体猫眼", "9:16", "光学色散"},
+			Favorite:    true,
+			BuiltIn:     true,
+			UpdatedAt:   now,
+			Params:      cateyeDefault,
+		},
 		{
 			ID:          "builtin-classic-circle",
 			Name:        "标准 9:16 小圆镜",
@@ -536,7 +578,7 @@ func normalizeFisheyeParams(p model.FisheyeParams) model.FisheyeParams {
 
 	rawRimStyle := strings.ToLower(strings.TrimSpace(p.RimStyle))
 	switch rawRimStyle {
-	case "classic", "rainbow", "manhole", "lensbarrel", "neon", "filmburn", "frost", "radar":
+	case "cateye", "classic", "rainbow", "manhole", "lensbarrel", "neon", "filmburn", "frost", "radar":
 		p.RimStyle = rawRimStyle
 	default:
 		p.RimStyle = defaults.RimStyle
@@ -612,6 +654,32 @@ func (s *PresetService) nextUserPresetIDLocked() string {
 }
 
 func (s *PresetService) loadPersistedState() {
+	if s.store != nil {
+		_, _ = s.store.MigrateLegacyPresetFiles(s.storagePath, s.legacyStoragePath)
+		if favs, users, err := s.store.LoadPresetsState(); err == nil {
+			for i := range s.presets {
+				if s.presets[i].BuiltIn {
+					if fav, ok := favs[s.presets[i].ID]; ok {
+						s.presets[i].Favorite = fav
+					}
+				}
+			}
+			for _, p := range users {
+				if p.BuiltIn {
+					continue
+				}
+				if p.ID == "" {
+					p.ID = s.nextUserPresetIDLocked()
+				}
+				p.Category = normalizeCategory(p.Category)
+				p.Tags = sanitizeTags(p.Tags)
+				p.Params = normalizeFisheyeParams(p.Params)
+				s.presets = append(s.presets, p)
+			}
+			return
+		}
+	}
+
 	if raw, err := os.ReadFile(s.storagePath); err == nil {
 		var store presetStoreFileV2
 		if jsonErr := json.Unmarshal(raw, &store); jsonErr == nil {
@@ -661,17 +729,22 @@ func (s *PresetService) loadPersistedState() {
 }
 
 func (s *PresetService) persistLocked() error {
-	store := presetStoreFileV2{
-		Version:          2,
-		BuiltInFavorites: make(map[string]bool),
-		UserPresets:      make([]model.Preset, 0),
-	}
+	builtInFavorites := make(map[string]bool)
+	userPresets := make([]model.Preset, 0)
 	for _, p := range s.presets {
 		if p.BuiltIn {
-			store.BuiltInFavorites[p.ID] = p.Favorite
+			builtInFavorites[p.ID] = p.Favorite
 		} else {
-			store.UserPresets = append(store.UserPresets, clonePreset(p))
+			userPresets = append(userPresets, clonePreset(p))
 		}
+	}
+	if s.store != nil {
+		return s.store.SavePresetsState(builtInFavorites, userPresets)
+	}
+	store := presetStoreFileV2{
+		Version:          2,
+		BuiltInFavorites: builtInFavorites,
+		UserPresets:      userPresets,
 	}
 	raw, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {

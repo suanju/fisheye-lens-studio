@@ -29,6 +29,7 @@ func findPresetByID(t *testing.T, list []model.Preset, id string) model.Preset {
 
 func TestBuiltInPresetsCatalog(t *testing.T) {
 	svc := newPresetServiceWithDir(t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
 	list := svc.ListPresets()
 
 	expectedBuiltIns := []struct {
@@ -37,6 +38,7 @@ func TestBuiltInPresetsCatalog(t *testing.T) {
 		name     string
 		favorite bool
 	}{
+		{"builtin-clipon-cateye", "classic", "抖音外置大猫眼鱼眼", true},
 		{"builtin-classic-circle", "classic", "标准 9:16 小圆镜", true},
 		{"builtin-gallery-white", "classic", "极简画廊白底圆镜", false},
 		{"builtin-closeup-dome", "portrait", "抖音半身大圆镜特写", true},
@@ -79,6 +81,11 @@ func TestBuiltInPresetsCatalog(t *testing.T) {
 		}
 	}
 
+	cateye := findPresetByID(t, list, "builtin-clipon-cateye")
+	if cateye.Params.RimStyle != "cateye" || cateye.Params.CircleR != 1.38 || cateye.Params.Fisheye != 1.50 || cateye.Params.Zoom != 1.04 {
+		t.Fatalf("unexpected clip-on cateye default params: %+v", cateye.Params)
+	}
+
 	crystal := findPresetByID(t, list, "builtin-crystal-sphere")
 	if crystal.Params.SidesMode != "ambient" || crystal.Params.RimGlow != 0.52 || crystal.Params.Fisheye != 2.32 {
 		t.Fatalf("unexpected crystal sphere params: %+v", crystal.Params)
@@ -103,6 +110,7 @@ func TestBuiltInPresetsCatalog(t *testing.T) {
 func TestPresetCRUDFavoritesAndReloadPersistence(t *testing.T) {
 	storeDir := t.TempDir()
 	svc := newPresetServiceWithDir(storeDir)
+	t.Cleanup(func() { _ = svc.Close() })
 	baseCount := len(svc.ListPresets())
 
 	// 1. 保存自定义预设
@@ -136,10 +144,10 @@ func TestPresetCRUDFavoritesAndReloadPersistence(t *testing.T) {
 		t.Fatalf("expected RotateDeg=-90 to normalize to 270, got %d", saved.Params.RotateDeg)
 	}
 
-	// 校验磁盘已生成 presets_v2.json 持久化文件
-	v2Path := filepath.Join(storeDir, "presets_v2.json")
-	if _, statErr := os.Stat(v2Path); statErr != nil {
-		t.Fatalf("expected %s to exist after SavePreset: %v", v2Path, statErr)
+	// 校验磁盘已生成 studio.db SQLite 持久化文件
+	dbPath := filepath.Join(storeDir, "studio.db")
+	if _, statErr := os.Stat(dbPath); statErr != nil {
+		t.Fatalf("expected %s to exist after SavePreset: %v", dbPath, statErr)
 	}
 
 	// 2. 更新自定义预设，并校验禁止直接修改内置预设
@@ -200,8 +208,10 @@ func TestPresetCRUDFavoritesAndReloadPersistence(t *testing.T) {
 		t.Fatalf("expected custom preset Favorite=true")
 	}
 
-	// 通过全新 PresetService 实例从磁盘重载状态
+	// 关闭原实例并模拟重启：通过全新 PresetService 实例从 SQLite 重载状态
+	_ = svc.Close()
 	reloadedSvc := newPresetServiceWithDir(storeDir)
+	t.Cleanup(func() { _ = reloadedSvc.Close() })
 	reloadedList := reloadedSvc.ListPresets()
 	if len(reloadedList) != baseCount+3 { // 内置预设 + 3 个用户自定义预设
 		t.Fatalf("expected %d presets after reload, got %d", baseCount+3, len(reloadedList))
@@ -231,6 +241,7 @@ func TestPresetCRUDFavoritesAndReloadPersistence(t *testing.T) {
 
 func TestExportAndImportPresetsJSONRoundTrip(t *testing.T) {
 	srcSvc := newPresetServiceWithDir(t.TempDir())
+	t.Cleanup(func() { _ = srcSvc.Close() })
 
 	p1 := model.DefaultFisheyeParams()
 	p1.Fisheye = 2.15
@@ -261,6 +272,7 @@ func TestExportAndImportPresetsJSONRoundTrip(t *testing.T) {
 	// 将导出封装包导入全新的目标 PresetService 实例
 	dstDir := t.TempDir()
 	dstSvc := newPresetServiceWithDir(dstDir)
+	t.Cleanup(func() { _ = dstSvc.Close() })
 	baseCount := len(dstSvc.ListPresets())
 	afterImport, err := dstSvc.ImportPresetsJSON(exportedJSON)
 	if err != nil {
@@ -306,23 +318,32 @@ func TestExportAndImportPresetsJSONRoundTrip(t *testing.T) {
 	if last.BuiltIn || !strings.HasPrefix(last.ID, "user-") {
 		t.Fatalf("imported array preset must force BuiltIn=false and fresh user-* ID, got %+v", last)
 	}
-	// 省略字段如 Zoom (1.12) 与 Contrast (1.0) 必须保留默认光学值
-	if last.Params.Fisheye != 1.77 || last.Params.Zoom != 1.12 || last.Params.Contrast != 1.0 {
+	// 省略字段如 Zoom (1.04) 与 Contrast (1.0) 必须保留默认光学值
+	if last.Params.Fisheye != 1.77 || last.Params.Zoom != 1.04 || last.Params.Contrast != 1.0 {
 		t.Fatalf("expected partial JSON params to merge onto DefaultFisheyeParams, got %+v", last.Params)
 	}
 }
 
 func TestGenerateOBSShaderExtendedParams(t *testing.T) {
 	svc := newPresetServiceWithDir(t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
 
-	// 默认参数不得输出扩展宏定义，保持与原版 obs-fisheye 100% 兼容
+	// 默认实体猫眼参数应输出 RIM_STYLE=8 与实体猫眼光学反光逻辑
 	defCode := svc.GenerateOBSShaderText(model.DefaultFisheyeParams())
-	if strings.Contains(defCode, "ROTATE_DEG") || strings.Contains(defCode, "RIM_GLOW") || strings.Contains(defCode, "TEMPERATURE") || strings.Contains(defCode, "RIM_STYLE") {
-		t.Fatalf("expected default shader to omit extended defines when zero, got:\n%s", defCode)
+	for _, tok := range []string{"#define CIRCLE_R     1.38", "#define FISHEYE      1.5", "#define RIM_STYLE     8", "applyRimStyle(", "bevelScene"} {
+		if !strings.Contains(defCode, tok) {
+			t.Fatalf("expected default cateye shader to contain %q, got:\n%s", tok, defCode)
+		}
+	}
+
+	// 原版经典小圆镜参数不得输出扩展宏定义，保持与原版 obs-fisheye 100% 兼容
+	classicCode := svc.GenerateOBSShaderText(model.ClassicFisheyeParams())
+	if strings.Contains(classicCode, "ROTATE_DEG") || strings.Contains(classicCode, "RIM_GLOW") || strings.Contains(classicCode, "TEMPERATURE") || strings.Contains(classicCode, "RIM_STYLE") {
+		t.Fatalf("expected classic shader to omit extended defines when zero, got:\n%s", classicCode)
 	}
 
 	// 非零扩展参数必须正确输出对应宏定义与 HLSL 计算逻辑
-	ext := model.DefaultFisheyeParams()
+	ext := model.ClassicFisheyeParams()
 	ext.RotateDeg = 180
 	ext.Temperature = 0.18
 	ext.RimGlow = 0.65
@@ -353,6 +374,7 @@ func TestGenerateOBSShaderExtendedParams(t *testing.T) {
 		{"filmburn", "#define RIM_STYLE     5", "screenLeak"},
 		{"frost", "#define RIM_STYLE     6", "ridgeVein"},
 		{"radar", "#define RIM_STYLE     7", "cardNotch"},
+		{"cateye", "#define RIM_STYLE     8", "bevelScene"},
 	}
 	for _, rs := range rimStyles {
 		p := model.DefaultFisheyeParams()
@@ -387,6 +409,7 @@ func TestSaveSnapshotPNG(t *testing.T) {
 
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	svc := newPresetServiceWithDir(t.TempDir())
+	t.Cleanup(func() { _ = svc.Close() })
 
 	savedPath, err := svc.SaveSnapshotPNG(dataURL)
 	if err != nil {
@@ -414,5 +437,50 @@ func TestSaveSnapshotPNG(t *testing.T) {
 
 	if _, err := svc.SaveSnapshotPNG("data:image/jpeg;base64,AAAA"); err == nil {
 		t.Fatalf("expected error for non-PNG data URL")
+	}
+}
+
+func TestPresetServiceMigratesLegacyV2JSONToSQLite(t *testing.T) {
+	storeDir := t.TempDir()
+	legacyJSON := `{
+		"version": 2,
+		"builtInFavorites": {
+			"builtin-classic-circle": false,
+			"builtin-gallery-white": true
+		},
+		"userPresets": [
+			{
+				"id": "user-from-json",
+				"name": "历史 JSON 自定义机位",
+				"description": "升级 SQLite 时自动无损迁移",
+				"category": "portrait",
+				"tags": ["历史迁移"],
+				"favorite": true,
+				"builtIn": false,
+				"params": {
+					"fisheye": 1.66,
+					"circleR": 1.24,
+					"rotateDeg": 90
+				}
+			}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(storeDir, "presets_v2.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy presets_v2.json failed: %v", err)
+	}
+
+	svc := newPresetServiceWithDir(storeDir)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	list := svc.ListPresets()
+	migrated := findPresetByID(t, list, "user-from-json")
+	if migrated.Name != "历史 JSON 自定义机位" || migrated.Params.Fisheye != 1.66 || migrated.Params.RotateDeg != 90 || !migrated.Favorite {
+		t.Fatalf("unexpected migrated preset: %+v", migrated)
+	}
+	if findPresetByID(t, list, "builtin-classic-circle").Favorite != false {
+		t.Fatalf("expected migrated builtIn favorite=false for builtin-classic-circle")
+	}
+	if findPresetByID(t, list, "builtin-gallery-white").Favorite != true {
+		t.Fatalf("expected migrated builtIn favorite=true for builtin-gallery-white")
 	}
 }
