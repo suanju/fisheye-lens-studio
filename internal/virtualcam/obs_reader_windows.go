@@ -16,12 +16,22 @@ import (
 const (
 	obsSampleObservationWindow = 150 * time.Millisecond
 	obsTestMutexName           = `Local\FisheyeLensOBSVirtualCamTestMutex`
+	fisheyeTestMutexName       = `Local\FisheyeLensDedicatedCamTestMutex`
 )
+
+// AcquireFisheyeTestLock 串行化并发访问全局 FisheyeLensCam_Ctrl / Writer.lock 的 Go 测试进程。
+func AcquireFisheyeTestLock(timeout time.Duration) (func(), error) {
+	return acquireNamedTestLock(fisheyeTestMutexName, timeout)
+}
 
 // AcquireOBSTestLock 串行化并发访问全局 OBSVirtualCamVideo Win32 共享内存映射的 Go 测试进程。
 func AcquireOBSTestLock(timeout time.Duration) (func(), error) {
+	return acquireNamedTestLock(obsTestMutexName, timeout)
+}
+
+func acquireNamedTestLock(mutexName string, timeout time.Duration) (func(), error) {
 	runtime.LockOSThread()
-	namePtr, err := windows.UTF16PtrFromString(obsTestMutexName)
+	namePtr, err := windows.UTF16PtrFromString(mutexName)
 	if err != nil {
 		runtime.UnlockOSThread()
 		return nil, err
@@ -29,7 +39,7 @@ func AcquireOBSTestLock(timeout time.Duration) (func(), error) {
 	h, err := windows.CreateMutex(nil, false, namePtr)
 	if h == 0 {
 		runtime.UnlockOSThread()
-		return nil, fmt.Errorf("CreateMutex(%s) failed: %w", obsTestMutexName, err)
+		return nil, fmt.Errorf("CreateMutex(%s) failed: %w", mutexName, err)
 	}
 	ms := uint32(timeout.Milliseconds())
 	if timeout <= 0 {
@@ -39,7 +49,7 @@ func AcquireOBSTestLock(timeout time.Duration) (func(), error) {
 	if waitErr != nil || (ev != windows.WAIT_OBJECT_0 && ev != windows.WAIT_ABANDONED) {
 		_ = windows.CloseHandle(h)
 		runtime.UnlockOSThread()
-		return nil, fmt.Errorf("timed out waiting for %s (event=%d err=%v)", obsTestMutexName, ev, waitErr)
+		return nil, fmt.Errorf("timed out waiting for %s (event=%d err=%v)", mutexName, ev, waitErr)
 	}
 	return func() {
 		_ = windows.ReleaseMutex(h)

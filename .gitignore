@@ -6,6 +6,7 @@ dist/
 *.so
 *.dylib
 !drivers/**/*.dll
+!internal/virtualcam/FisheyeLensCam64.dll
 
 # Wails & Task runner cache
 .task/

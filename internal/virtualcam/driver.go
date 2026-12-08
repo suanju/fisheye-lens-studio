@@ -1,21 +1,33 @@
 package virtualcam
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
+	"time"
 
 	"fisheye_lens/internal/model"
 )
 
 const (
-	BackendOBSSharedMem = "obs-sharedmem"
-	BackendUnityCapture = "unity-capture"
+	BackendFisheyeDedicated = "fisheye-vcam"
+	BackendOBSSharedMem     = "obs-sharedmem"
+	BackendUnityCapture     = "unity-capture"
+
+	FisheyeVirtualCamDisplayName = "Fisheye Lens Camera"
 
 	// Windows DirectShow 虚拟摄像头滤镜标准 CLSID
-	CLSIDOBSVirtualCam = "{A3FCE0F5-3493-419F-958A-ABA1250EC20B}"
-	CLSIDUnityCapture  = "{5C2CD55C-92AD-4999-8666-912BD3E70001}"
+	CLSIDFisheyeVirtualCam = "{F158E7E1-4C45-4E53-9A1B-7F8E2D3C4B01}"
+	CLSIDOBSVirtualCam     = "{A3FCE0F5-3493-419F-958A-ABA1250EC20B}"
+	CLSIDUnityCapture      = "{5C2CD55C-92AD-4999-8666-912BD3E70001}"
 )
+
+// ErrWriterClosed 表示写入发生在虚拟摄像头已停止/关闭之后，调用方不应将其视为故障错误。
+var ErrWriterClosed = errors.New("virtual camera writer is closed")
+
+// ErrUACDeclined 表示用户在 Windows UAC 提权对话框中取消了管理员权限授权。
+var ErrUACDeclined = errors.New("已取消 Windows 管理员权限授权")
 
 // 像素格式标识，与二进制帧数据包 16 字节帧头中的 Format 字段一致。
 const (
@@ -35,7 +47,9 @@ type Writer interface {
 // NewWriter 根据指定后端名称创建对应的虚拟摄像头共享内存写入器。
 func NewWriter(backend string) (Writer, error) {
 	switch backend {
-	case "", BackendOBSSharedMem:
+	case "", BackendFisheyeDedicated:
+		return newFisheyeSharedMemWriter(), nil
+	case BackendOBSSharedMem:
 		return newOBSSharedMemWriter(), nil
 	case BackendUnityCapture:
 		return newUnityCaptureWriter(0), nil
@@ -255,10 +269,69 @@ func ComputeFrameStats(img *image.RGBA) (nonBlackRatio, centerMeanLuma, cornerSi
 
 // ProbeDrivers 返回本机支持的 DirectShow 虚拟摄像头驱动注册状态。
 func ProbeDrivers() []model.VirtualCamDriverStatus {
-	return probePlatformDrivers()
+	return ProbeDriversWithActiveBackend("")
 }
 
-// RegisterDriverDLL 通过管理员 UAC 提权注册指定的 DirectShow 虚拟摄像头 DLL。
+// ProbeDriversWithActiveBackend 探测虚拟摄像头驱动注册状态，并在未由本应用占用时
+// 额外检测共享内存是否被外部进程占用。
+func ProbeDriversWithActiveBackend(activeBackend string) []model.VirtualCamDriverStatus {
+	drivers := probePlatformDrivers()
+	for i := range drivers {
+		switch drivers[i].Backend {
+		case BackendFisheyeDedicated:
+			if activeBackend != BackendFisheyeDedicated && isFisheyeSharedMemOccupiedExternally() {
+				drivers[i].OccupiedExternally = true
+				drivers[i].Notes = "检测到 Fisheye Lens Camera 正被另一个 Fisheye Lens Studio 实例占用"
+			}
+		case BackendOBSSharedMem:
+			if activeBackend != BackendOBSSharedMem && isOBSSharedMemActive() {
+				drivers[i].OccupiedExternally = true
+				drivers[i].Notes = "检测到 OBSVirtualCamVideo 正被外部进程（如 OBS Studio）占用，建议优先使用「Fisheye Lens Camera」独立专属虚拟摄像头"
+			}
+		}
+	}
+	return drivers
+}
+
+// EnsureDedicatedDriverReady 释放内置的 FisheyeLensCam64.dll 并在当前用户注册表中自动免提权注册，
+// 使专属虚拟摄像头「Fisheye Lens Camera」在启动后即刻可用。
+func EnsureDedicatedDriverReady() (string, error) {
+	return ensurePlatformDedicatedDriverReady()
+}
+
+// RegisterDriverDLL 通过管理员 UAC 提权同步注册指定的 DirectShow 虚拟摄像头 DLL（写入 HKLM，供管理员模式直播伴侣识别）。
 func RegisterDriverDLL(dllPath string) error {
 	return registerPlatformDriverDLL(dllPath)
+}
+
+// IsCurrentProcessElevated 返回当前桌面端进程是否已经拥有 Windows 管理员权限。
+func IsCurrentProcessElevated() bool {
+	return isPlatformProcessElevated()
+}
+
+// SyncOBSVirtualCamConfigFile 将当前输出分辨率与帧率写入 %APPDATA%\obs-virtualcam.txt，
+// 确保 OBS Virtual Camera DirectShow 滤镜在下游直播软件提前连接时也能直接协商到原生高清格式。
+func SyncOBSVirtualCamConfigFile(width, height, fps int) error {
+	return syncPlatformOBSVirtualCamConfig(width, height, fps)
+}
+
+// SyncFisheyeVirtualCamConfigFile 将当前输出分辨率与帧率写入 %APPDATA%\FisheyeLensStudio\vcam_config.txt，
+// 供应用专属 Fisheye Lens Camera DirectShow 滤镜预协商原生横/竖屏分辨率与帧率。
+func SyncFisheyeVirtualCamConfigFile(width, height, fps int) error {
+	return syncPlatformFisheyeVirtualCamConfig(width, height, fps)
+}
+
+// ReadVirtualCamSample 按后端读取实时虚拟摄像头共享内存样本，backend 为 "auto" 或空时优先检查专属虚拟摄像头。
+func ReadVirtualCamSample(backend string, timeout time.Duration) (VerifyReport, *image.RGBA, error) {
+	switch backend {
+	case BackendFisheyeDedicated:
+		return ReadFisheyeVirtualCamSample(timeout)
+	case BackendOBSSharedMem:
+		return ReadOBSVirtualCamSample(timeout)
+	default:
+		if r, img, err := ReadFisheyeVirtualCamSample(timeout); err == nil {
+			return r, img, nil
+		}
+		return ReadOBSVirtualCamSample(timeout)
+	}
 }

@@ -71,7 +71,7 @@ func TestVCamVerifyCLIEndToEnd(t *testing.T) {
 	tmpDir := t.TempDir()
 	outPNG := filepath.Join(tmpDir, "captured", "vcam_sample.png")
 	var stdout bytes.Buffer
-	if err := runVerify(outPNG, 3*time.Second, &stdout); err != nil {
+	if err := runVerify(virtualcam.BackendOBSSharedMem, outPNG, 3*time.Second, &stdout); err != nil {
 		t.Fatalf("runVerify failed: %v\nstdout: %s", err, stdout.String())
 	}
 

@@ -1,21 +1,21 @@
 # Windows DirectShow 虚拟摄像头驱动目录（`drivers/`）
 
-Fisheye Lens Studio 会将实时渲染后的画面直接写入 Windows 命名共享内存。为了使**抖音直播伴侣**、**快手直播伴侣**、**B站直播姬**或**腾讯会议**能够将该共享内存流识别为可选摄像头设备，系统中需要注册对应的 DirectShow Filter DLL。
+Fisheye Lens Studio 会将实时渲染后的画面直接写入 Windows 命名共享内存，并通过 DirectShow Source Filter 暴露给**抖音直播伴侣**、**快手直播伴侣**、**B站直播姬**、**OBS Studio**与**腾讯会议**等任意标准摄像头消费端。
 
-## 模式 1：免安装复用本机已有 OBS Virtual Camera（默认推荐）
+## 模式 1：内置应用专属虚拟摄像头 — `Fisheye Lens Camera`（默认首选 · 零冲突）
 
-如果电脑上已经安装了 **OBS Studio（>= 26.0）**（默认路径通常为 `C:\Program Files\obs-studio\data\obs-plugins\win-dshow\obs-virtualcam-module64.dll`），Windows 系统中已经注册了 `OBS Virtual Camera` 的 DirectShow CLSID `{A3FCE0F5-3493-419F-958A-ABA1250EC20B}`。
-- **无需任何额外配置**：先关闭 OBS 自身的虚拟摄像头，在 Fisheye Lens Studio 中点击「启动虚拟摄像头」，再在直播伴侣中选择 **`OBS Virtual Camera`** 即可实时出画。
+`drivers/fisheye-vcam/` 包含本应用完全独立的 C++17 DirectShow 虚拟摄像头滤镜源码与零依赖编译产物（`FisheyeLensCam64.dll`）：
+- **CLSID**：`{F158E7E1-4C45-4E53-9A1B-7F8E2D3C4B01}`
+- **设备名称**：`Fisheye Lens Camera`
+- **独立 IPC 协议**：`FisheyeLensCam_Ctrl`（128 字节控制块）+ `FisheyeLensCam_Data_<generation>`（版本化三槽环形共享内存），与 `OBSVirtualCamVideo` 彻底隔离，永不与 OBS Studio 冲突；支持 `NV12 / YUY2 / I420 / RGB32` 协商、原生 `NV12` 与 `RGBA` 透明输入、横竖屏热切换以及写入端离线自动待机画面。
+- **开箱即用**：该 DLL 已通过 `//go:embed` 内嵌进应用二进制，启动时自动释放至 `%APPDATA%\FisheyeLensStudio\drivers\FisheyeLensCam64.dll` 并在 `HKCU\Software\Classes` 免 UAC 提权完成注册；若下游直播伴侣以管理员身份运行，可在应用内「音视频设置 → 虚拟摄像头驱动」点击「系统级注册 (管理员)」写入 `HKLM`。
+- **重新编译驱动**：
+  ```powershell
+  pwsh -NoProfile -ExecutionPolicy Bypass -File drivers\fisheye-vcam\build.ps1
+  ```
 
-## 模式 2：独立分发打包（面向未安装 OBS 的用户）
+## 模式 2：兼容备用后端（OBS Virtual Camera / UnityCapture）
 
-当需要将 Fisheye Lens Studio 打包分发给未安装 OBS 的主播时，可将以下任一（或全部）开源 DirectShow 滤镜 DLL 放入本目录：
-
-1. **OBS VirtualCam 模块（GPLv2）**：
-   - `drivers/obs-virtualcam/obs-virtualcam-module64.dll`
-   - `drivers/obs-virtualcam/obs-virtualcam-module32.dll`
-2. **UnityCapture 滤镜（MIT 协议，支持 RGBA 透明圆镜与多开实例）**：
-   - `drivers/unitycapture/UnityCaptureFilter64bit.dll`
-   - `drivers/unitycapture/UnityCaptureFilter32bit.dll`
-
-应用内置的 `VirtualCamService.RegisterDriver(dllPath)` 会通过 UAC 提权执行 `regsvr32 /s <dll_path>`，用户只需在软件内打开 **「音视频设置 → 虚拟摄像头驱动」** 即可一键完成注册。
+如需兼容旧工作流，应用亦保留对以下第三方 DirectShow 虚拟摄像头共享内存协议的支持：
+1. **OBS Virtual Camera**（CLSID `{A3FCE0F5-3493-419F-958A-ABA1250EC20B}`，`OBSVirtualCamVideo` NV12 共享内存）
+2. **Unity Video Capture**（CLSID `{5C2CD55C-92AD-4999-8666-912BD3E70001}`，`UnityCapture_Data` RGBA 共享内存）

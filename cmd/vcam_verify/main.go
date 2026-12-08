@@ -14,8 +14,8 @@ import (
 	"fisheye_lens/internal/virtualcam"
 )
 
-func runVerify(outPath string, timeout time.Duration, stdout io.Writer) error {
-	report, img, sampleErr := virtualcam.ReadOBSVirtualCamSample(timeout)
+func runVerify(backend, outPath string, timeout time.Duration, stdout io.Writer) error {
+	report, img, sampleErr := virtualcam.ReadVirtualCamSample(backend, timeout)
 
 	if img != nil && outPath != "" {
 		absOut, err := filepath.Abs(outPath)
@@ -55,11 +55,12 @@ func runVerify(outPath string, timeout time.Duration, stdout io.Writer) error {
 }
 
 func main() {
-	outPath := flag.String("out", "", "可选：将从 OBSVirtualCamVideo 采集到的帧保存为 PNG 文件的路径")
-	timeout := flag.Duration("timeout", 5*time.Second, "等待 OBSVirtualCamVideo 实时视频流就绪的最长超时时间")
+	backend := flag.String("backend", "auto", "校验的虚拟摄像头后端：auto | fisheye-vcam | obs-sharedmem")
+	outPath := flag.String("out", "", "可选：将采集到的虚拟摄像头帧保存为 PNG 文件的路径")
+	timeout := flag.Duration("timeout", 5*time.Second, "等待虚拟摄像头实时视频流就绪的最长超时时间")
 	flag.Parse()
 
-	if err := runVerify(*outPath, *timeout, os.Stdout); err != nil {
+	if err := runVerify(*backend, *outPath, *timeout, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "vcam_verify 校验失败: %v\n", err)
 		os.Exit(1)
 	}

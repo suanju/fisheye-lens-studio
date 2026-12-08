@@ -177,13 +177,29 @@ func TestShaderExporterParity(t *testing.T) {
 	code := shader.GenerateOBSShader(p)
 	requiredTokens := []string{
 		"#define SRC_ASPECT   0.5625",
-		"#define FISHEYE      1.45",
+		"#define CIRCLE_R     1.38",
+		"#define FISHEYE      1.5",
+		"#define RIM_STYLE     8",
 		"(exp(FISHEYE * tt) - 1.0) / (exp(FISHEYE) - 1.0)",
+		"applyRimStyle(",
 		"technique Draw",
 	}
 	for _, tok := range requiredTokens {
 		if !strings.Contains(code, tok) {
-			t.Fatalf("exported shader missing expected token %q", tok)
+			t.Fatalf("exported default shader missing expected token %q", tok)
+		}
+	}
+
+	classic := model.ClassicFisheyeParams()
+	classicCode := shader.GenerateOBSShader(classic)
+	for _, tok := range []string{
+		"#define SRC_ASPECT   0.5625",
+		"#define FISHEYE      1.45",
+		"(exp(FISHEYE * tt) - 1.0) / (exp(FISHEYE) - 1.0)",
+		"technique Draw",
+	} {
+		if !strings.Contains(classicCode, tok) {
+			t.Fatalf("exported classic shader missing expected token %q", tok)
 		}
 	}
 }
@@ -279,4 +295,170 @@ func TestOBSSharedMemLifecycleAndReaderVerifier(t *testing.T) {
 	t.Logf("Verified OBSVirtualCamVideo sample: %dx%d observedFPS=%.1f advanced=%d centerLuma=%.1f rimLuma=%.1f sideLuma=%.1f",
 		report.Width, report.Height, report.ObservedFPS, report.FramesAdvanced,
 		report.CenterMeanLuma, report.RimMeanLuma, report.CornerSideMeanLuma)
+}
+
+func TestFisheyeDedicatedSharedMemLifecycleAndHotSwitch(t *testing.T) {
+	releaseLock, lockErr := AcquireFisheyeTestLock(15 * time.Second)
+	if lockErr != nil {
+		t.Fatalf("AcquireFisheyeTestLock failed: %v", lockErr)
+	}
+	defer releaseLock()
+
+	dllPath, err := EnsureDedicatedDriverReady()
+	if err != nil {
+		t.Fatalf("EnsureDedicatedDriverReady failed: %v", err)
+	}
+	t.Logf("Dedicated Fisheye Lens Camera DLL ready at: %s", dllPath)
+
+	w, err := NewWriter(BackendFisheyeDedicated)
+	if err != nil {
+		t.Fatalf("NewWriter(fisheye-vcam) failed: %v", err)
+	}
+	if err := w.Open(320, 180, 60); err != nil {
+		if strings.Contains(err.Error(), "占用") {
+			t.Skipf("Fisheye Lens Camera currently streaming in another live instance: %v", err)
+		}
+		t.Fatalf("Open(320x180) failed: %v", err)
+	}
+	defer w.Close()
+
+	// Verify duplicate writer exclusion while active
+	w2, _ := NewWriter(BackendFisheyeDedicated)
+	if dupErr := w2.Open(320, 180, 60); dupErr == nil {
+		_ = w2.Close()
+		t.Fatalf("expected second concurrent Fisheye writer Open() to fail, but succeeded")
+	}
+
+	_, nv12Land, err := synthesizeFisheyeTestFrame(320, 180, 1)
+	if err != nil {
+		t.Fatalf("synthesizeFisheyeTestFrame failed: %v", err)
+	}
+	if err := w.WriteFrame(nv12Land, FrameFormatNV12, uint64(time.Now().UnixNano()/100)); err != nil {
+		t.Fatalf("WriteFrame(NV12) failed: %v", err)
+	}
+
+	var stop atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tk := time.NewTicker(16 * time.Millisecond)
+		defer tk.Stop()
+		for !stop.Load() {
+			<-tk.C
+			if !stop.Load() {
+				_ = w.WriteFrame(nv12Land, FrameFormatNV12, uint64(time.Now().UnixNano()/100))
+			}
+		}
+	}()
+
+	report, img, err := ReadFisheyeVirtualCamSample(3 * time.Second)
+	stop.Store(true)
+	<-done
+	if err != nil {
+		t.Fatalf("ReadFisheyeVirtualCamSample(NV12 320x180) failed: %v (report=%+v)", err, report)
+	}
+	if !report.LiveStreamValid || report.Width != 320 || report.Height != 180 || img == nil {
+		t.Fatalf("unexpected fisheye-vcam report: %+v", report)
+	}
+
+	// Test hot-switch to portrait 180x320 AND native RGBA payload (transparent mode)
+	if err := w.Open(180, 320, 60); err != nil {
+		t.Fatalf("hot-switch Open(180x320) failed: %v", err)
+	}
+	refPort, _, err := synthesizeFisheyeTestFrame(180, 320, 2)
+	if err != nil {
+		t.Fatalf("synthesizeFisheyeTestFrame(180x320) failed: %v", err)
+	}
+	if err := w.WriteFrame(refPort.Pix, FrameFormatRGBA, uint64(time.Now().UnixNano()/100)); err != nil {
+		t.Fatalf("WriteFrame(RGBA 180x320) failed: %v", err)
+	}
+
+	stop.Store(false)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		tk := time.NewTicker(16 * time.Millisecond)
+		defer tk.Stop()
+		for !stop.Load() {
+			<-tk.C
+			if !stop.Load() {
+				_ = w.WriteFrame(refPort.Pix, FrameFormatRGBA, uint64(time.Now().UnixNano()/100))
+			}
+		}
+	}()
+
+	reportPort, imgPort, err := ReadFisheyeVirtualCamSample(3 * time.Second)
+	stop.Store(true)
+	<-done2
+	if err != nil {
+		t.Fatalf("ReadFisheyeVirtualCamSample(RGBA 180x320) failed: %v (report=%+v)", err, reportPort)
+	}
+	if !reportPort.LiveStreamValid || reportPort.Width != 180 || reportPort.Height != 320 || imgPort == nil {
+		t.Fatalf("unexpected portrait RGBA report: %+v", reportPort)
+	}
+
+	// Verify clean Close releases lock immediately and allows instant restart
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() failed: %v", err)
+	}
+	if err := w.WriteFrame(refPort.Pix, FrameFormatRGBA, 1); err != ErrWriterClosed {
+		t.Fatalf("expected ErrWriterClosed after Close(), got: %v", err)
+	}
+	if err := w2.Open(320, 180, 60); err != nil {
+		t.Fatalf("expected w2.Open() to succeed immediately after w.Close(), got: %v", err)
+	}
+	_ = w2.Close()
+
+	// 验证驱动探测字段完整性（首选标识与注册作用域枚举）
+	drivers := ProbeDrivers()
+	var foundFisheye bool
+	for _, d := range drivers {
+		switch d.RegistrationScope {
+		case model.DriverScopeSystem, model.DriverScopeUser, model.DriverScopeNone:
+		default:
+			t.Fatalf("unexpected registrationScope %q for driver %+v", d.RegistrationScope, d)
+		}
+		if d.Backend == BackendFisheyeDedicated {
+			foundFisheye = true
+			if !d.Recommended {
+				t.Fatalf("expected Fisheye Lens Camera to be marked Recommended=true")
+			}
+			if !d.Registered {
+				t.Fatalf("expected Fisheye Lens Camera to be registered after EnsureDedicatedDriverReady")
+			}
+		}
+	}
+	if !foundFisheye {
+		t.Fatalf("ProbeDrivers() missing dedicated Fisheye Lens Camera entry")
+	}
+}
+
+func TestProbeDriversScopeAndPrimaryMetadata(t *testing.T) {
+	drivers := ProbeDrivers()
+	if len(drivers) == 0 {
+		t.Skip("non-Windows platform returns empty driver list")
+	}
+	var foundFisheye bool
+	for _, d := range drivers {
+		switch d.RegistrationScope {
+		case model.DriverScopeSystem, model.DriverScopeUser, model.DriverScopeNone:
+		default:
+			t.Fatalf("driver %q has invalid RegistrationScope %q", d.Backend, d.RegistrationScope)
+		}
+		if d.SystemRegistered && d.RegistrationScope != model.DriverScopeSystem {
+			t.Fatalf("driver %q SystemRegistered=true but scope=%q", d.Backend, d.RegistrationScope)
+		}
+		if d.Backend == BackendFisheyeDedicated {
+			foundFisheye = true
+			if !d.Recommended {
+				t.Fatalf("expected Fisheye Lens Camera to be marked Recommended=true")
+			}
+			if d.DisplayName != FisheyeVirtualCamDisplayName {
+				t.Fatalf("unexpected displayName %q", d.DisplayName)
+			}
+		}
+	}
+	if !foundFisheye {
+		t.Fatalf("ProbeDrivers() missing Fisheye Lens Camera entry")
+	}
 }

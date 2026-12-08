@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -103,11 +105,10 @@ func (w *obsSharedMemWriter) Open(width, height, fps int) error {
 		return err
 	}
 
-	// 若 OBS Studio 本身正在向 OBSVirtualCamVideo 推流，则快速失败并给出中文提示
-	const fileMapRead = 0x0004
-	if existing, openErr := openFileMappingW(fileMapRead, false, namePtr); openErr == nil && existing != 0 {
-		_ = windows.CloseHandle(existing)
-		return errors.New("OBSVirtualCamVideo 已被占用（请先关闭 OBS 中的虚拟摄像头后再启动）")
+	// 若 OBS Studio 本身正在向 OBSVirtualCamVideo 推流（State 为 STARTING 或 READY），则快速失败并给出提示；
+	// 若映射仅因下游读取端尚未释放而处于 STOPPING/INVALID 状态，则允许复用或等待重新初始化。
+	if isOBSSharedMemActive() {
+		return errors.New("OBSVirtualCamVideo 已被外部进程（如 OBS Studio）占用，请先关闭 OBS 虚拟摄像头，或切换至「Fisheye Lens Camera」独立专属虚拟摄像头")
 	}
 
 	frameSize := uint32(width * height * 3 / 2)
@@ -164,6 +165,10 @@ func (w *obsSharedMemWriter) Open(width, height, fps int) error {
 		w.frameSlices[i] = unsafe.Slice(frameBase, int(frameSize))
 	}
 
+	// 同步写入 %APPDATA%\obs-virtualcam.txt，确保抖音直播伴侣/OBS 在虚拟摄像头队列就绪前
+	// 也能直接协商到正确的横/竖屏分辨率与 60FPS 帧间隔，避免回落至默认 1920×1080@30fps 导致二次缩放画质劣化。
+	_ = syncPlatformOBSVirtualCamConfig(width, height, fps)
+
 	return nil
 }
 
@@ -172,7 +177,7 @@ func (w *obsSharedMemWriter) WriteFrame(payload []byte, format uint8, timestamp1
 	defer w.mu.Unlock()
 
 	if w.handle == 0 || w.header == nil {
-		return errors.New("obs virtual camera shared memory is not open")
+		return ErrWriterClosed
 	}
 
 	var nv12Data []byte
@@ -238,8 +243,36 @@ var (
 	procOpenFileMappingW = modKernel32.NewProc("OpenFileMappingW")
 	procOpenMutexW       = modKernel32.NewProc("OpenMutexW")
 	procOpenEventW       = modKernel32.NewProc("OpenEventW")
-	procShellExecuteW    = modShell32.NewProc("ShellExecuteW")
+	procShellExecuteExW  = modShell32.NewProc("ShellExecuteExW")
 )
+
+const (
+	seeMaskNoCloseProcess = 0x00000040
+	errWinCancelled       = syscall.Errno(1223) // ERROR_CANCELLED
+)
+
+// shellExecuteInfoW 严格对应 Win32 SHELLEXECUTEINFOW 结构体布局（64 位 Windows 下为 112 字节）。
+type shellExecuteInfoW struct {
+	cbSize         uint32
+	fMask          uint32
+	hwnd           uintptr
+	lpVerb         *uint16
+	lpFile         *uint16
+	lpParameters   *uint16
+	lpDirectory    *uint16
+	nShow          int32
+	hInstApp       uintptr
+	lpIDList       uintptr
+	lpClass        *uint16
+	hkeyClass      uintptr
+	dwHotKey       uint32
+	hIconOrMonitor uintptr
+	hProcess       windows.Handle
+}
+
+func isPlatformProcessElevated() bool {
+	return windows.GetCurrentProcessToken().IsElevated()
+}
 
 func openFileMappingW(desiredAccess uint32, inheritHandle bool, name *uint16) (windows.Handle, error) {
 	var inherit uintptr
@@ -258,23 +291,83 @@ func openFileMappingW(desiredAccess uint32, inheritHandle bool, name *uint16) (w
 	return windows.Handle(r0), nil
 }
 
-func queryCLSIDInprocServer(clsid string) (bool, string) {
-	keyPath := `CLSID\` + clsid + `\InprocServer32`
-	k, err := registry.OpenKey(registry.CLASSES_ROOT, keyPath, registry.QUERY_VALUE)
+func isOBSSharedMemActive() bool {
+	namePtr, err := windows.UTF16PtrFromString(obsVideoMappingName)
 	if err != nil {
-		return false, ""
+		return false
 	}
-	defer k.Close()
+	const fileMapRead = 0x0004
+	existing, openErr := openFileMappingW(fileMapRead, false, namePtr)
+	if openErr != nil || existing == 0 {
+		return false
+	}
+	defer windows.CloseHandle(existing)
 
-	val, _, err := k.GetStringValue("")
-	if err != nil {
-		return true, ""
+	addr, mapErr := windows.MapViewOfFile(existing, windows.FILE_MAP_READ, 0, 0, unsafe.Sizeof(obsQueueHeader{}))
+	if mapErr != nil || addr == 0 {
+		return true
 	}
-	return true, val
+	defer windows.UnmapViewOfFile(addr)
+
+	hdr := (*obsQueueHeader)(unsafe.Pointer(addr))
+	state := atomic.LoadUint32(&hdr.State)
+	return state == sharedQueueStateStarting || state == sharedQueueStateReady
+}
+
+func resolveRegistrationScope(systemReg, userReg bool) string {
+	if systemReg {
+		return model.DriverScopeSystem
+	}
+	if userReg {
+		return model.DriverScopeUser
+	}
+	return model.DriverScopeNone
 }
 
 func probePlatformDrivers() []model.VirtualCamDriverStatus {
-	obsReg, obsDLL := queryCLSIDInprocServer(CLSIDOBSVirtualCam)
+	// 1. 应用专属 Fisheye Lens Camera（首要首选，区分 HKLM 系统级与 HKCU 用户级注册状态）
+	fisheyeSysReg, fisheyeSysDLL := queryDirectShowFilterInHive(registry.LOCAL_MACHINE, `SOFTWARE\Classes\`, CLSIDFisheyeVirtualCam)
+	fisheyeUserReg, fisheyeUserDLL := queryDirectShowFilterInHive(registry.CURRENT_USER, `Software\Classes\`, CLSIDFisheyeVirtualCam)
+	fisheyeReg := fisheyeSysReg || fisheyeUserReg
+	fisheyeScope := resolveRegistrationScope(fisheyeSysReg, fisheyeUserReg)
+
+	fisheyeDLL := ""
+	if fisheyeSysReg && fisheyeSysDLL != "" {
+		fisheyeDLL = fisheyeSysDLL
+	} else if installedPath, err := fisheyeDriverInstallPath(); err == nil {
+		if _, statErr := os.Stat(installedPath); statErr == nil {
+			fisheyeDLL = installedPath
+		}
+	}
+	if fisheyeDLL == "" && fisheyeUserReg && fisheyeUserDLL != "" {
+		fisheyeDLL = fisheyeUserDLL
+	}
+	if fisheyeDLL == "" {
+		if abs, err := filepath.Abs(`drivers\fisheye-vcam\FisheyeLensCam64.dll`); err == nil {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				fisheyeDLL = abs
+			}
+		}
+	}
+
+	fisheyeNote := "首要推荐：已完成系统级 (HKLM) 授权注册，内置 NV12/RGBA 原生直传、零冲突且支持横竖屏热切换；直播伴侣（含管理员模式）中直接选择「Fisheye Lens Camera」。"
+	if fisheyeScope == model.DriverScopeUser {
+		fisheyeNote = "当前仅完成用户级 (HKCU) 注册：普通软件可直接使用，但管理员模式运行的抖音直播伴侣/OBS 可能无法识别，开启推流时建议申请系统级管理员授权。"
+	} else if fisheyeScope == model.DriverScopeNone {
+		fisheyeNote = "应用专属驱动已内置，开启虚拟摄像头推流时将引导申请系统级管理员权限，也可直接点击下方按钮立即完成注册。"
+	}
+
+	// 2. OBS Virtual Camera（兼容备用）
+	obsSysReg, obsSysDLL := queryDirectShowFilterInHive(registry.LOCAL_MACHINE, `SOFTWARE\Classes\`, CLSIDOBSVirtualCam)
+	obsUserReg, obsUserDLL := queryDirectShowFilterInHive(registry.CURRENT_USER, `Software\Classes\`, CLSIDOBSVirtualCam)
+	obsReg := obsSysReg || obsUserReg
+	obsScope := resolveRegistrationScope(obsSysReg, obsUserReg)
+	obsDLL := ""
+	if obsSysReg && obsSysDLL != "" {
+		obsDLL = obsSysDLL
+	} else if obsUserReg && obsUserDLL != "" {
+		obsDLL = obsUserDLL
+	}
 	if obsDLL == "" {
 		candidates := []string{
 			`drivers\obs-virtualcam\obs-virtualcam-module64.dll`,
@@ -289,14 +382,24 @@ func probePlatformDrivers() []model.VirtualCamDriverStatus {
 			}
 		}
 	}
-	obsNote := "推荐首选：支持 NV12 高效直传，抖音直播伴侣中直接选择「OBS Virtual Camera」"
+	obsNote := "兼容备用：复用 OBS Virtual Camera 共享内存（若同时打开 OBS 虚拟摄像头会发生冲突，建议优先使用 Fisheye Lens Camera）。"
 	if !obsReg && obsDLL != "" {
-		obsNote = "已检测到驱动 DLL 但尚未注册，可点击「一键注册驱动」激活"
+		obsNote = "已检测到 OBS 虚拟摄像头驱动 DLL 但尚未注册，可点击下方按钮通过管理员权限激活。"
 	} else if !obsReg {
-		obsNote = "未检测到已注册的 OBS Virtual Camera 驱动，请安装 OBS 或放入 drivers/ 目录后一键注册"
+		obsNote = "未检测到已注册的 OBS Virtual Camera 驱动（推荐直接使用内置首要虚拟摄像头「Fisheye Lens Camera」）。"
 	}
 
-	unityReg, unityDLL := queryCLSIDInprocServer(CLSIDUnityCapture)
+	// 3. Unity Video Capture（兼容备用）
+	unitySysReg, unitySysDLL := queryDirectShowFilterInHive(registry.LOCAL_MACHINE, `SOFTWARE\Classes\`, CLSIDUnityCapture)
+	unityUserReg, unityUserDLL := queryDirectShowFilterInHive(registry.CURRENT_USER, `Software\Classes\`, CLSIDUnityCapture)
+	unityReg := unitySysReg || unityUserReg
+	unityScope := resolveRegistrationScope(unitySysReg, unityUserReg)
+	unityDLL := ""
+	if unitySysReg && unitySysDLL != "" {
+		unityDLL = unitySysDLL
+	} else if unityUserReg && unityUserDLL != "" {
+		unityDLL = unityUserDLL
+	}
 	if unityDLL == "" {
 		candidate := `drivers\unitycapture\UnityCaptureFilter64bit.dll`
 		if abs, err := filepath.Abs(candidate); err == nil {
@@ -305,34 +408,89 @@ func probePlatformDrivers() []model.VirtualCamDriverStatus {
 			}
 		}
 	}
-	unityNote := "支持 RGBA 透明通道输出（圆外透明叠加模式）及多虚拟摄像头实例共存"
+	unityNote := "兼容备用：支持 RGBA 透明通道输出及多实例共存（内置「Fisheye Lens Camera」已原生支持 RGBA）。"
 	if !unityReg {
-		unityNote = "未注册 UnityCapture DirectShow 滤镜（如需透明图层或多机位共存可放入 drivers/unitycapture 注册）"
+		unityNote = "未注册 UnityCapture DirectShow 滤镜（内置「Fisheye Lens Camera」已原生支持 RGBA 透明输出）。"
 	}
 
 	return []model.VirtualCamDriverStatus{
 		{
-			Backend:       BackendOBSSharedMem,
-			DisplayName:   "OBS Virtual Camera",
-			CLSID:         CLSIDOBSVirtualCam,
-			Registered:    obsReg,
-			DLLPath:       obsDLL,
-			SupportsAlpha: false,
-			Notes:         obsNote,
+			Backend:           BackendFisheyeDedicated,
+			DisplayName:       FisheyeVirtualCamDisplayName,
+			CLSID:             CLSIDFisheyeVirtualCam,
+			Registered:        fisheyeReg,
+			SystemRegistered:  fisheyeSysReg,
+			UserRegistered:    fisheyeUserReg,
+			RegistrationScope: fisheyeScope,
+			Recommended:       true,
+			NeedsAdminUpgrade: !fisheyeSysReg,
+			DLLPath:           fisheyeDLL,
+			SupportsAlpha:     true,
+			Notes:             fisheyeNote,
 		},
 		{
-			Backend:       BackendUnityCapture,
-			DisplayName:   "Unity Video Capture",
-			CLSID:         CLSIDUnityCapture,
-			Registered:    unityReg,
-			DLLPath:       unityDLL,
-			SupportsAlpha: true,
-			Notes:         unityNote,
+			Backend:           BackendOBSSharedMem,
+			DisplayName:       "OBS Virtual Camera",
+			CLSID:             CLSIDOBSVirtualCam,
+			Registered:        obsReg,
+			SystemRegistered:  obsSysReg,
+			UserRegistered:    obsUserReg,
+			RegistrationScope: obsScope,
+			Recommended:       false,
+			NeedsAdminUpgrade: !obsSysReg && obsDLL != "",
+			DLLPath:           obsDLL,
+			SupportsAlpha:     false,
+			Notes:             obsNote,
+		},
+		{
+			Backend:           BackendUnityCapture,
+			DisplayName:       "Unity Video Capture",
+			CLSID:             CLSIDUnityCapture,
+			Registered:        unityReg,
+			SystemRegistered:  unitySysReg,
+			UserRegistered:    unityUserReg,
+			RegistrationScope: unityScope,
+			Recommended:       false,
+			NeedsAdminUpgrade: !unitySysReg && unityDLL != "",
+			DLLPath:           unityDLL,
+			SupportsAlpha:     true,
+			Notes:             unityNote,
 		},
 	}
 }
 
+// syncPlatformOBSVirtualCamConfig 以 OBS Studio 原生格式（"<cx>x<cy>x<interval100ns>"）
+// 原子更新 %APPDATA%\obs-virtualcam.txt，供 obs-virtualcam-module64.dll DirectShow 滤镜读取。
+func syncPlatformOBSVirtualCamConfig(width, height, fps int) error {
+	width &= ^1
+	height &= ^1
+	// 避免单元测试使用 320x180 等微型测试分辨率污染用户主机的 obs-virtualcam.txt
+	if width < 720 && height < 720 {
+		return nil
+	}
+	if fps <= 0 {
+		fps = 30
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || cfgDir == "" {
+		return err
+	}
+	interval100ns := uint64(10_000_000 / fps)
+	content := fmt.Sprintf("%dx%dx%d", width, height, interval100ns)
+	targetPath := filepath.Join(cfgDir, "obs-virtualcam.txt")
+	tmpPath := targetPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(content), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(targetPath, []byte(content), 0o644)
+	}
+	return nil
+}
+
 func registerPlatformDriverDLL(dllPath string) error {
+	dllPath = cleanRegistryDLLPath(dllPath)
 	if dllPath == "" {
 		return errors.New("未指定虚拟摄像头 DirectShow DLL 路径")
 	}
@@ -344,21 +502,66 @@ func registerPlatformDriverDLL(dllPath string) error {
 		return fmt.Errorf("驱动文件不存在: %s", absPath)
 	}
 
-	verbPtr, _ := windows.UTF16PtrFromString("runas")
-	exePtr, _ := windows.UTF16PtrFromString("regsvr32.exe")
-	argsPtr, _ := windows.UTF16PtrFromString(fmt.Sprintf(`/s "%s"`, absPath))
+	// 若当前进程已处于管理员权限，直接静默同步执行 regsvr32.exe，无需重复弹出 UAC
+	if isPlatformProcessElevated() {
+		cmd := exec.Command("regsvr32.exe", "/s", absPath)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if runErr := cmd.Run(); runErr != nil {
+			return fmt.Errorf("系统驱动注册执行失败: %w", runErr)
+		}
+		return nil
+	}
+
+	verbPtr, err := windows.UTF16PtrFromString("runas")
+	if err != nil {
+		return err
+	}
+	exePtr, err := windows.UTF16PtrFromString("regsvr32.exe")
+	if err != nil {
+		return err
+	}
+	argsPtr, err := windows.UTF16PtrFromString(fmt.Sprintf(`/s "%s"`, absPath))
+	if err != nil {
+		return err
+	}
+
+	sei := shellExecuteInfoW{
+		cbSize:       uint32(unsafe.Sizeof(shellExecuteInfoW{})),
+		fMask:        seeMaskNoCloseProcess,
+		lpVerb:       verbPtr,
+		lpFile:       exePtr,
+		lpParameters: argsPtr,
+		nShow:        windows.SW_HIDE,
+	}
 
 	r0, _, sysErr := syscall.SyscallN(
-		procShellExecuteW.Addr(),
-		0,
-		uintptr(unsafe.Pointer(verbPtr)),
-		uintptr(unsafe.Pointer(exePtr)),
-		uintptr(unsafe.Pointer(argsPtr)),
-		0,
-		uintptr(windows.SW_HIDE),
+		procShellExecuteExW.Addr(),
+		uintptr(unsafe.Pointer(&sei)),
 	)
-	if r0 <= 32 {
-		return fmt.Errorf("UAC 提权注册 DirectShow 滤镜失败 (code=%d): %v", r0, sysErr)
+	runtime.KeepAlive(verbPtr)
+	runtime.KeepAlive(exePtr)
+	runtime.KeepAlive(argsPtr)
+
+	if r0 == 0 {
+		if sysErr == errWinCancelled {
+			return ErrUACDeclined
+		}
+		return fmt.Errorf("申请 Windows 管理员权限注册驱动失败: %v", sysErr)
+	}
+
+	if sei.hProcess != 0 {
+		defer windows.CloseHandle(sei.hProcess)
+		waitRes, waitErr := windows.WaitForSingleObject(sei.hProcess, 20000)
+		if waitErr != nil {
+			return fmt.Errorf("等待驱动注册完成失败: %w", waitErr)
+		}
+		if waitRes == uint32(windows.WAIT_TIMEOUT) {
+			return errors.New("等待系统级驱动注册超时，请检查安全软件拦截弹窗")
+		}
+		var exitCode uint32
+		if codeErr := windows.GetExitCodeProcess(sei.hProcess, &exitCode); codeErr == nil && exitCode != 0 {
+			return fmt.Errorf("系统驱动注册返回错误码 (%d)，请确认驱动文件完整且未被拦截", exitCode)
+		}
 	}
 	return nil
 }

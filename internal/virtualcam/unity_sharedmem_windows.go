@@ -33,6 +33,7 @@ type unitySharedMemHeader struct {
 
 type unityCaptureWriter struct {
 	mu          sync.Mutex
+	opened      bool
 	capNum      int
 	width       int
 	height      int
@@ -82,7 +83,11 @@ func (u *unityCaptureWriter) Open(width, height, fps int) error {
 	u.width = width
 	u.height = height
 	// 预创建 UnityCapture 共享内存映射，确保推流端与下游采集端以任意顺序启动均可握手成功。
-	return u.ensureMappedLocked()
+	if err := u.ensureMappedLocked(); err != nil {
+		return err
+	}
+	u.opened = true
+	return nil
 }
 
 func (u *unityCaptureWriter) ensureMappedLocked() error {
@@ -159,8 +164,8 @@ func (u *unityCaptureWriter) WriteFrame(payload []byte, format uint8, _ uint64) 
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
-	if err := u.ensureMappedLocked(); err != nil {
-		return err
+	if !u.opened || u.viewAddr == 0 || u.header == nil {
+		return ErrWriterClosed
 	}
 
 	neededRGBA := u.width * u.height * 4
@@ -211,6 +216,7 @@ func (u *unityCaptureWriter) Close() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
+	u.opened = false
 	if u.viewAddr != 0 {
 		_ = windows.UnmapViewOfFile(u.viewAddr)
 		u.viewAddr = 0
