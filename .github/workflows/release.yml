@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -81,13 +81,16 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $dist = "release-dist"
           $bundleDir = Join-Path $dist "fisheye-lens-studio-$tag-windows-amd64"
-          New-Item -ItemType Directory -Force -Path (Join-Path $bundleDir "drivers") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $bundleDir "drivers\fisheye-vcam") | Out-Null
 
           Copy-Item "bin/fisheye-lens-studio.exe" $bundleDir
           Copy-Item "bin/vcam_verify.exe" $bundleDir
           Copy-Item "README.md" $bundleDir
           Copy-Item "LICENSE" $bundleDir
           Copy-Item "drivers/README.md" (Join-Path $bundleDir "drivers/README.md")
+          if (Test-Path "drivers/fisheye-vcam/FisheyeLensCam64.dll") {
+            Copy-Item "drivers/fisheye-vcam/FisheyeLensCam64.dll" (Join-Path $bundleDir "drivers/fisheye-vcam/FisheyeLensCam64.dll")
+          }
 
           $zipPath = Join-Path $dist "fisheye-lens-studio-$tag-windows-amd64.zip"
           Compress-Archive -Path "$bundleDir\*" -DestinationPath $zipPath -Force
