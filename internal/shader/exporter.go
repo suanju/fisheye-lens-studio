@@ -44,6 +44,8 @@ func rimStyleToCode(style string) (int, string) {
 		return 6, "冰晶霜华 (Frosted Crystal Ice)"
 	case "radar":
 		return 7, "战术目镜 (Tactical Scope Reticle)"
+	case "cateye":
+		return 8, "实体猫眼 (Physical Clip-On Fisheye)"
 	default:
 		return 0, "经典黑边 (Classic)"
 	}
@@ -444,6 +446,61 @@ func appendHLSLRimStyleHelper(lines []string, styleCode int) []string {
 			"    return outCol;",
 			"}",
 		)
+	case 8:
+		lines = appendHLSLCommonHelpers(lines, false)
+		lines = append(lines,
+			"",
+			"float4 applyRimStyle(float4 baseOut, float2 pm, float t, float ang, float3 rimEdgeCol)",
+			"{",
+			"    float inten = clamp(RIM_INTENSITY, 0.0, 1.5);",
+			"    float w = clamp(RIM_WIDTH, 0.35, 1.85);",
+			"    float hueRad = RIM_HUE * 0.01745329252;",
+			"    float phase = elapsed_time * RIM_SPEED;",
+			"    float4 outCol = baseOut;",
+			"    float d = (t - 1.0) / w;",
+			"    float edgeLuma = dot(rimEdgeCol, float3(0.2126, 0.7152, 0.0722));",
+			"    float solidOpacity = saturate(inten);",
+			"    float shimmer = (RIM_SPEED > 0.001) ? (0.94 + 0.06 * cos(ang * 2.0 - phase * 1.05)) : 1.0;",
+			"    float edgeDefocus = smoothstep(-0.065, -0.005, d) * (1.0 - smoothstep(0.0, 0.015, d)) * 0.42 * solidOpacity;",
+			"    outCol.rgb = lerp(outCol.rgb, rimEdgeCol, edgeDefocus);",
+			"    float warmBand = exp(-pow((d + 0.022) / 0.018, 2.0)) * clamp(inten, 0.0, 1.2);",
+			"    float3 warmAtten = float3(1.0 + 0.06 * warmBand, 1.0 - 0.035 * warmBand, 1.0 - 0.22 * warmBand);",
+			"    if (abs(hueRad) > 0.001) {",
+			"        float3 warmShifted = hueShift(saturate(outCol.rgb * warmAtten), hueRad * 0.35 * warmBand);",
+			"        outCol.rgb = lerp(outCol.rgb, warmShifted, saturate(warmBand));",
+			"    } else {",
+			"        outCol.rgb = saturate(outCol.rgb * warmAtten);",
+			"    }",
+			"    float gapFill = smoothstep(-0.026, -0.006, d) * (1.0 - smoothstep(0.004, 0.022, d)) * solidOpacity;",
+			"    outCol.rgb = max(outCol.rgb, rimEdgeCol * 0.56 * gapFill);",
+			"    float stopZone = exp(-pow((d + 0.001) / 0.015, 2.0)) * clamp(inten, 0.0, 1.25);",
+			"    float3 coolGlass = float3(rimEdgeCol.r * 0.60 + 0.032, rimEdgeCol.g * 0.65 + 0.038, rimEdgeCol.b * 0.78 + 0.058);",
+			"    if (abs(hueRad) > 0.001) { coolGlass = hueShift(saturate(coolGlass), hueRad); }",
+			"    outCol.rgb = lerp(outCol.rgb, saturate(coolGlass), clamp(stopZone * 0.80, 0.0, 0.86));",
+			"    float bevelEnv = smoothstep(-0.004, 0.013, d) * (1.0 - smoothstep(0.020, 0.056, d));",
+			"    float3 bevelScene = rimEdgeCol * float3(0.80, 0.71, 0.62) * shimmer;",
+			"    float satinPeak = exp(-pow((d - 0.019) / 0.017, 2.0));",
+			"    float3 satinSpec = float3(0.185, 0.132, 0.150) * (0.55 + 0.50 * satinPeak);",
+			"    if (abs(hueRad) > 0.001) { satinSpec = hueShift(satinSpec, hueRad * 0.4); }",
+			"    float3 bevelCol = bevelScene * 0.82 + satinSpec * (1.0 - 0.55 * edgeLuma);",
+			"    float bevelMix = clamp(bevelEnv * clamp(inten, 0.0, 1.2), 0.0, 0.96);",
+			"    outCol.rgb = lerp(outCol.rgb, saturate(bevelCol), bevelMix);",
+			"    float housingMask = smoothstep(0.024, 0.064, d) * solidOpacity;",
+			"    if (TRANSPARENT == 1) {",
+			"        float outerAlpha = 1.0 - smoothstep(0.020, 0.056, d);",
+			"        outCol.a = saturate(max(outCol.a, max(stopZone * 0.85, bevelMix) * outerAlpha));",
+			"        outCol.rgb *= outerAlpha;",
+			"    } else {",
+			"        float cornerFalloff = 1.0 - 0.44 * smoothstep(0.06, 0.44, d);",
+			"        float3 barrelTint = float3(0.112, 0.076, 0.092);",
+			"        if (abs(hueRad) > 0.001) { barrelTint = hueShift(barrelTint, hueRad * 0.35); }",
+			"        float3 barrelCol = (barrelTint + rimEdgeCol * 0.038) * cornerFalloff;",
+			"        barrelCol += float3(0.045, 0.030, 0.034) * exp(-pow((d - 0.044) / 0.020, 2.0));",
+			"        outCol.rgb = lerp(outCol.rgb, saturate(barrelCol), housingMask);",
+			"    }",
+			"    return outCol;",
+			"}",
+		)
 	}
 	return lines
 }
@@ -575,6 +632,15 @@ func GenerateOBSShader(p model.FisheyeParams) string {
 			"        col.b = image.Sample(textureSampler, suv - off).b;",
 			"    }",
 		)
+	} else if hasRimStyle && rimStyleCode == 8 {
+		lines = append(lines,
+			"    float effChroma = CHROMA + 0.18 * clamp(RIM_INTENSITY, 0.0, 1.2) * smoothstep(0.84, 1.0, tt);",
+			"    if (effChroma > 0.001) {",
+			"        float2 off = dir * tt * tt * 0.012 * effChroma;",
+			"        col.r = image.Sample(textureSampler, suv + off).r;",
+			"        col.b = image.Sample(textureSampler, suv - off).b;",
+			"    }",
+		)
 	} else {
 		lines = append(lines,
 			"    if (CHROMA > 0.001) {",
@@ -611,13 +677,45 @@ func GenerateOBSShader(p model.FisheyeParams) string {
 	)
 
 	if hasRimStyle {
-		lines = append(lines,
-			"",
-			"    // 镜圈创意边缘特效（Y 轴翻转至与 WebGL2 一致的向上坐标系）",
-			"    float2 pm = float2(p.x, -p.y);",
-			"    float ang = atan2(pm.y, pm.x);",
-			"    col = applyRimStyle(col, pm, t, ang);",
-		)
+		if rimStyleCode == 8 {
+			lines = append(lines,
+				"",
+				"    // 实体猫眼外置鱼眼镜圈（周边 5 抽头柔焦采样供弯曲玻璃斜边内反光使用）",
+				"    float2 pm = float2(p.x, -p.y);",
+				"    float ang = atan2(pm.y, pm.x);",
+				"    float sEdge = 0.90;",
+				"    if (FISHEYE > 0.001) {",
+				"        sEdge = (exp(FISHEYE * 0.90) - 1.0) / (exp(FISHEYE) - 1.0);",
+				"    }",
+				"    sEdge = sEdge / ZOOM;",
+				"    float2 tanDir = float2(-dir.y, dir.x);",
+				"    float2 eUv = 0.5 + dir * sEdge * 0.5;",
+				"    float3 rimEdgeCol = image.Sample(textureSampler, clamp(eUv, 0.002, 0.998)).rgb * 0.32",
+				"                      + image.Sample(textureSampler, clamp(eUv + tanDir * 0.016, 0.002, 0.998)).rgb * 0.22",
+				"                      + image.Sample(textureSampler, clamp(eUv - tanDir * 0.016, 0.002, 0.998)).rgb * 0.22",
+				"                      + image.Sample(textureSampler, clamp(eUv + tanDir * 0.036, 0.002, 0.998)).rgb * 0.12",
+				"                      + image.Sample(textureSampler, clamp(eUv - tanDir * 0.036, 0.002, 0.998)).rgb * 0.12;",
+			)
+			if hasTemp {
+				lines = append(lines,
+					"    rimEdgeCol.r = saturate(rimEdgeCol.r + TEMPERATURE * 0.14);",
+					"    rimEdgeCol.g = saturate(rimEdgeCol.g + TEMPERATURE * 0.02);",
+					"    rimEdgeCol.b = saturate(rimEdgeCol.b - TEMPERATURE * 0.16);",
+				)
+			}
+			lines = append(lines,
+				"    rimEdgeCol *= 1.0 - VIGNETTE * 0.55;",
+				"    col = applyRimStyle(col, pm, t, ang, rimEdgeCol);",
+			)
+		} else {
+			lines = append(lines,
+				"",
+				"    // 镜圈创意边缘特效（Y 轴翻转至与 WebGL2 一致的向上坐标系）",
+				"    float2 pm = float2(p.x, -p.y);",
+				"    float ang = atan2(pm.y, pm.x);",
+				"    col = applyRimStyle(col, pm, t, ang);",
+			)
+		}
 	}
 
 	if hasRimGlow {
