@@ -6,6 +6,7 @@ import {
   DEFAULT_FISHEYE_PARAMS,
   DEFAULT_VIDEO_CONFIG,
   RIM_STYLE_META_MAP,
+  type AppSettings,
   type CaptureDecodeConfig,
   type CropMode,
   type EncoderRecordConfig,
@@ -18,10 +19,15 @@ import {
   type SourceKind,
   type SystemCapabilities,
   type ThemeMode,
+  type VideoDeviceSnapshot,
   type VideoOutputConfig,
   type VirtualCamBackend,
+  type VirtualCamDriverStatus,
+  type VirtualCamPreflight,
 } from "@/types/studio";
+import { savePreferredCameraLabel } from "@/lib/cameraDevices";
 import {
+  applyThemeToDocument,
   readStoredThemeMode,
   resolveThemeMode,
   runThemeTransition,
@@ -87,6 +93,11 @@ interface StudioState {
   activePresetId: string;
   capabilities: SystemCapabilities | null;
   telemetry: RuntimeTelemetry;
+  vcamTransitioning: boolean;
+  vcamPreflightOpen: boolean;
+  vcamPreflight: VirtualCamPreflight | null;
+  vcamAuthorizing: boolean;
+  vcamAuthError: string;
 
   presetDockOpen: boolean;
   presetManagerOpen: boolean;
@@ -108,11 +119,19 @@ interface StudioState {
   shaderPreviewText: string;
   statusBanner: string;
 
+  settingsHydrated: boolean;
+  selectedCameraId: string;
+  selectedCameraLabel: string;
+
   setThemeMode: (mode: ThemeMode) => void;
   toggleTheme: () => void;
   syncSystemTheme: () => void;
 
   bootstrap: () => Promise<void>;
+  refreshVideoDevices: () => Promise<VideoDeviceSnapshot | null>;
+  setSelectedCamera: (id: string, label: string) => void;
+  flushPersistSettings: () => Promise<void>;
+  flushPersistSettingsBeacon: () => void;
   setParam: <K extends keyof FisheyeParams>(key: K, value: FisheyeParams[K]) => void;
   setRimStyle: (style: RimStyle) => void;
   setRotateDeg: (deg: 0 | 90 | 180 | 270) => void;
@@ -155,6 +174,16 @@ interface StudioState {
   recordSnapshot: (path: string) => void;
 
   toggleVirtualCam: () => Promise<void>;
+  startVirtualCamDirect: (
+    targetBackend: VirtualCamBackend,
+    opts?: { userModeFallback?: boolean; statusPrefix?: string }
+  ) => Promise<void>;
+  authorizeAndStartVirtualCam: (targetBackend?: VirtualCamBackend) => Promise<void>;
+  requestDriverPermission: (
+    backend: VirtualCamBackend,
+    dllPath?: string
+  ) => Promise<VirtualCamDriverStatus>;
+  closeVcamPreflight: () => void;
   toggleRecording: () => Promise<void>;
   pollTelemetry: () => Promise<void>;
   openShaderExporter: () => Promise<void>;
@@ -165,8 +194,8 @@ interface StudioState {
 
 const INITIAL_TELEMETRY: RuntimeTelemetry = {
   virtualCamActive: false,
-  virtualCamBackend: "obs-sharedmem",
-  virtualCamDevice: "OBS Virtual Camera",
+  virtualCamBackend: "fisheye-vcam",
+  virtualCamDevice: "Fisheye Lens Camera",
   recordingActive: false,
   recordingPath: "",
   recordingSeconds: 0,
@@ -193,12 +222,53 @@ function computeSourceAspect(width: number, height: number, rotateDeg: number): 
   return Number(ratio.toFixed(4));
 }
 
+const PERSIST_DEBOUNCE_MS = 350;
+let persistDebounceTimer: number | null = null;
+let lastPersistedSnapshotJson = "";
+let telemetryPollInFlight = false;
+// 单调递增操作代号：防止停止/启动推流期间在途的 1Hz pollTelemetry 旧响应回写并复活虚拟摄像头状态
+let vcamOpSeq = 0;
+
+function resolveEffectivePixelFormat(
+  backend: VirtualCamBackend,
+  transparent: boolean
+): "nv12" | "rgba" {
+  if (backend === "unity-capture") return "rgba";
+  if (backend === "obs-sharedmem") return "nv12";
+  // 应用专属 Fisheye Lens Camera 同时原生支持 NV12 与 RGBA：仅透明模式下发 RGBA，常态下发高效 NV12
+  return transparent ? "rgba" : "nv12";
+}
+
+function cleanErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  return raw.replace(/^Error:\s*/i, "").trim() || "未知错误";
+}
+
+function extractPersistedSettings(state: StudioState): AppSettings {
+  return {
+    version: 2,
+    activePresetId: state.activePresetId,
+    params: { ...state.params },
+    videoConfig: { ...state.videoConfig },
+    captureConfig: { ...state.captureConfig },
+    encoderConfig: { ...state.encoderConfig },
+    virtualCamBackend: state.virtualCamBackend,
+    themeMode: state.themeMode,
+    presetDockOpen: state.presetDockOpen,
+    hudVisible: state.hudVisible,
+    compareMode: state.compareMode,
+    compareSplit: state.compareSplit,
+    selectedCameraId: state.selectedCameraId,
+    selectedCameraLabel: state.selectedCameraLabel,
+  };
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   params: { ...DEFAULT_FISHEYE_PARAMS },
   videoConfig: { ...DEFAULT_VIDEO_CONFIG },
   captureConfig: { ...DEFAULT_CAPTURE_CONFIG },
   encoderConfig: { ...DEFAULT_ENCODER_CONFIG },
-  virtualCamBackend: "obs-sharedmem",
+  virtualCamBackend: "fisheye-vcam",
 
   sourceKind: "testcard",
   sourceLabel: "校准网格 1080×1920",
@@ -206,9 +276,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   sourceNativeHeight: 1920,
 
   presets: [],
-  activePresetId: "builtin-classic-circle",
+  activePresetId: "builtin-clipon-cateye",
   capabilities: null,
   telemetry: INITIAL_TELEMETRY,
+  vcamTransitioning: false,
+  vcamPreflightOpen: false,
+  vcamPreflight: null,
+  vcamAuthorizing: false,
+  vcamAuthError: "",
 
   presetDockOpen: true,
   presetManagerOpen: false,
@@ -229,6 +304,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   shaderModalOpen: false,
   shaderPreviewText: "",
   statusBanner: "",
+
+  settingsHydrated: false,
+  selectedCameraId: "",
+  selectedCameraLabel: "",
 
   setThemeMode: (mode) => {
     const prevResolved = get().resolvedTheme;
@@ -289,44 +368,171 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   bootstrap: async () => {
     try {
-      const [caps, presets] = await Promise.all([
+      const [caps, presets, saved] = await Promise.all([
         backendApi.getCapabilities(),
         backendApi.listPresets(),
+        backendApi.loadSettings().catch(() => null),
       ]);
-      if (caps.frameStreamWsUrl || caps.frameStreamHttp) {
+      if (caps.frameStreamWsUrl || caps.frameStreamHttp || caps.frameStreamBridgeUrl) {
         globalFrameStreamer.configure(
           caps.frameStreamWsUrl,
           caps.frameStreamHttp,
-          caps.frameStreamToken
+          caps.frameStreamToken,
+          caps.frameStreamBridgeUrl || ""
         );
       }
+
+      const restoredThemeMode: ThemeMode = saved?.themeMode || get().themeMode;
+      const restoredResolvedTheme = resolveThemeMode(restoredThemeMode);
+      saveThemeMode(restoredThemeMode);
+      applyThemeToDocument(restoredResolvedTheme);
+      void windowControls.syncThemeBackground(restoredResolvedTheme);
+
+      if (saved?.selectedCameraLabel) {
+        savePreferredCameraLabel(saved.selectedCameraLabel);
+      }
+
       set((state) => {
-        const hasActive = presets.some((p) => p.id === state.activePresetId);
+        const nextParams = saved
+          ? { ...DEFAULT_FISHEYE_PARAMS, ...saved.params }
+          : state.params;
+        const nextVideoConfig = saved
+          ? { ...DEFAULT_VIDEO_CONFIG, ...saved.videoConfig }
+          : state.videoConfig;
+        const nextCaptureConfig = saved
+          ? { ...DEFAULT_CAPTURE_CONFIG, ...saved.captureConfig }
+          : state.captureConfig;
+        const baseEncoderConfig = saved
+          ? { ...DEFAULT_ENCODER_CONFIG, ...saved.encoderConfig }
+          : state.encoderConfig;
+        const resolvedEncoder =
+          caps.availableEncoders.length > 0 &&
+          !caps.availableEncoders.includes(baseEncoderConfig.encoder)
+            ? caps.availableEncoders[0]
+            : baseEncoderConfig.encoder;
+        const candidatePresetId = saved?.activePresetId || state.activePresetId;
+        const hasActive = presets.some((p) => p.id === candidatePresetId);
+        const targetFps = nextVideoConfig.fps || 30;
+
         return {
           capabilities: caps,
           presets,
           activePresetId: hasActive
-            ? state.activePresetId
-            : presets[0]?.id || state.activePresetId,
+            ? candidatePresetId
+            : presets[0]?.id || candidatePresetId,
+          params: nextParams,
+          videoConfig: nextVideoConfig,
+          captureConfig: nextCaptureConfig,
           encoderConfig: {
-            ...state.encoderConfig,
-            encoder: caps.availableEncoders[0] || state.encoderConfig.encoder,
+            ...baseEncoderConfig,
+            encoder: resolvedEncoder,
           },
+          virtualCamBackend: saved?.virtualCamBackend || state.virtualCamBackend,
+          themeMode: restoredThemeMode,
+          resolvedTheme: restoredResolvedTheme,
+          presetDockOpen:
+            saved !== null ? saved.presetDockOpen : state.presetDockOpen,
+          hudVisible: saved !== null ? saved.hudVisible : state.hudVisible,
+          compareMode: saved !== null ? saved.compareMode : state.compareMode,
+          compareSplit: saved !== null ? saved.compareSplit : state.compareSplit,
+          selectedCameraId: saved?.selectedCameraId || state.selectedCameraId,
+          selectedCameraLabel: saved?.selectedCameraLabel || state.selectedCameraLabel,
+          fpsHistory: Array.from({ length: FPS_HISTORY_LEN }, () => targetFps),
+          telemetry: {
+            ...state.telemetry,
+            targetFps,
+            canvasWidth: nextVideoConfig.canvasWidth,
+            canvasHeight: nextVideoConfig.canvasHeight,
+          },
+          settingsHydrated: true,
         };
       });
+
+      const hydratedState = get();
+      lastPersistedSnapshotJson = JSON.stringify(extractPersistedSettings(hydratedState));
+      void backendApi.updateVideoConfig(hydratedState.videoConfig).catch(() => {});
     } catch (err) {
-      set({ statusBanner: `初始化后端能力探测失败: ${String(err)}` });
+      set({
+        settingsHydrated: true,
+        statusBanner: `初始化后端能力探测失败: ${String(err)}`,
+      });
+    }
+  },
+
+  setSelectedCamera: (id, label) => {
+    set({
+      selectedCameraId: id || "",
+      selectedCameraLabel: label || "",
+    });
+  },
+
+  flushPersistSettings: async () => {
+    const state = get();
+    if (!state.settingsHydrated) return;
+    if (persistDebounceTimer !== null) {
+      window.clearTimeout(persistDebounceTimer);
+      persistDebounceTimer = null;
+    }
+    const snapshot = extractPersistedSettings(state);
+    const json = JSON.stringify(snapshot);
+    if (json === lastPersistedSnapshotJson) return;
+    lastPersistedSnapshotJson = json;
+    try {
+      await backendApi.saveSettings(snapshot);
+    } catch {
+      // 兜底使用 sendBeacon 保底落盘
+      backendApi.sendSettingsBeacon(snapshot);
+    }
+  },
+
+  flushPersistSettingsBeacon: () => {
+    const state = get();
+    if (!state.settingsHydrated) return;
+    if (persistDebounceTimer !== null) {
+      window.clearTimeout(persistDebounceTimer);
+      persistDebounceTimer = null;
+    }
+    const snapshot = extractPersistedSettings(state);
+    lastPersistedSnapshotJson = JSON.stringify(snapshot);
+    backendApi.sendSettingsBeacon(snapshot);
+  },
+
+  refreshVideoDevices: async () => {
+    try {
+      const snap = await backendApi.probeVideoDevices();
+      const prevCaps = get().capabilities;
+      if (prevCaps) {
+        const prevSig = JSON.stringify([prevCaps.directShowDevices, prevCaps.virtualCamDrivers]);
+        const nextSig = JSON.stringify([snap.directShowDevices, snap.virtualCamDrivers]);
+        if (prevSig !== nextSig) {
+          set({
+            capabilities: {
+              ...prevCaps,
+              directShowDevices: snap.directShowDevices,
+              virtualCamDrivers: snap.virtualCamDrivers,
+            },
+          });
+        }
+      }
+      return snap;
+    } catch {
+      return null;
     }
   },
 
   setParam: (key, value) => {
     set((state) => {
       const next = { ...state.params, [key]: value };
-      if (key === "transparent" && value === true) {
+      if (key === "transparent") {
+        const nextBackend: VirtualCamBackend =
+          value === true && state.virtualCamBackend === "obs-sharedmem"
+            ? "fisheye-vcam"
+            : state.virtualCamBackend;
+        const nextFmt = resolveEffectivePixelFormat(nextBackend, Boolean(value));
         return {
           params: next,
-          virtualCamBackend: "unity-capture",
-          videoConfig: { ...state.videoConfig, pixelFormat: "rgba" },
+          virtualCamBackend: nextBackend,
+          videoConfig: { ...state.videoConfig, pixelFormat: nextFmt },
         };
       }
       return { params: next };
@@ -393,8 +599,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   resetParams: () => {
     set({
       params: { ...DEFAULT_FISHEYE_PARAMS },
-      activePresetId: "builtin-classic-circle",
-      statusBanner: "已恢复默认鱼眼小圆镜参数",
+      activePresetId: "builtin-clipon-cateye",
+      statusBanner: "已恢复默认抖音外置大猫眼鱼眼参数",
     });
   },
 
@@ -405,16 +611,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       ? { ...DEFAULT_FISHEYE_PARAMS, ...active.params }
       : { ...DEFAULT_FISHEYE_PARAMS };
     const needsRgba = nextParams.transparent;
-    set((state) => ({
-      params: nextParams,
-      virtualCamBackend: needsRgba ? "unity-capture" : state.virtualCamBackend,
-      videoConfig: needsRgba
-        ? { ...state.videoConfig, pixelFormat: "rgba" }
-        : state.videoConfig,
-      statusBanner: active
-        ? `已还原预设「${active.name}」原始参数`
-        : "已恢复默认鱼眼小圆镜参数",
-    }));
+    set((state) => {
+      const nextBackend: VirtualCamBackend =
+        needsRgba && state.virtualCamBackend === "obs-sharedmem"
+          ? "fisheye-vcam"
+          : state.virtualCamBackend;
+      const nextFmt = resolveEffectivePixelFormat(nextBackend, needsRgba);
+      return {
+        params: nextParams,
+        virtualCamBackend: nextBackend,
+        videoConfig:
+          state.videoConfig.pixelFormat !== nextFmt
+            ? { ...state.videoConfig, pixelFormat: nextFmt }
+            : state.videoConfig,
+        statusBanner: active
+          ? `已还原预设「${active.name}」原始参数`
+          : "已恢复默认鱼眼小圆镜参数",
+      };
+    });
   },
 
   resetParamKeys: (keys, target, groupLabel) => {
@@ -436,12 +650,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         target === "preset" && active
           ? `已还原${scopeName}至预设「${active.name}」基准值`
           : `已恢复${scopeName}为出厂默认值`;
+      const nextBackend: VirtualCamBackend =
+        needsRgba && state.virtualCamBackend === "obs-sharedmem"
+          ? "fisheye-vcam"
+          : state.virtualCamBackend;
+      const nextFmt = resolveEffectivePixelFormat(nextBackend, next.transparent);
       return {
         params: next,
-        virtualCamBackend: needsRgba ? "unity-capture" : state.virtualCamBackend,
-        videoConfig: needsRgba
-          ? { ...state.videoConfig, pixelFormat: "rgba" }
-          : state.videoConfig,
+        virtualCamBackend: nextBackend,
+        videoConfig:
+          keys.includes("transparent") && state.videoConfig.pixelFormat !== nextFmt
+            ? { ...state.videoConfig, pixelFormat: nextFmt }
+            : state.videoConfig,
         statusBanner: actionText,
       };
     });
@@ -456,13 +676,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ...found.params,
       };
       const needsRgba = nextParams.transparent;
+      const nextBackend: VirtualCamBackend =
+        needsRgba && state.virtualCamBackend === "obs-sharedmem"
+          ? "fisheye-vcam"
+          : state.virtualCamBackend;
+      const nextFmt = resolveEffectivePixelFormat(nextBackend, needsRgba);
       return {
         activePresetId: found.id,
         params: nextParams,
-        virtualCamBackend: needsRgba ? "unity-capture" : state.virtualCamBackend,
-        videoConfig: needsRgba
-          ? { ...state.videoConfig, pixelFormat: "rgba" }
-          : state.videoConfig,
+        virtualCamBackend: nextBackend,
+        videoConfig:
+          state.videoConfig.pixelFormat !== nextFmt
+            ? { ...state.videoConfig, pixelFormat: nextFmt }
+            : state.videoConfig,
         statusBanner: `已加载预设：${found.name}`,
       };
     });
@@ -593,7 +819,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         return {
           presets: remaining,
           activePresetId: wasActive
-            ? fallback?.id || "builtin-classic-circle"
+            ? fallback?.id || "builtin-clipon-cateye"
             : state.activePresetId,
           params:
             wasActive && fallback
@@ -658,7 +884,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   setVideoConfig: async (patch) => {
-    const next = { ...get().videoConfig, ...patch };
+    const prev = get().videoConfig;
+    const next = { ...prev, ...patch };
+    const needBackendSync =
+      prev.canvasWidth !== next.canvasWidth ||
+      prev.canvasHeight !== next.canvasHeight ||
+      prev.fps !== next.fps ||
+      prev.pixelFormat !== next.pixelFormat;
     set((state) => ({
       videoConfig: next,
       fpsHistory:
@@ -666,6 +898,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? [...state.fpsHistory.slice(-(FPS_HISTORY_LEN - 1)), patch.fps]
           : state.fpsHistory,
     }));
+    if (!needBackendSync) return;
     try {
       await backendApi.updateVideoConfig(next);
     } catch (err) {
@@ -682,13 +915,76 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   setVirtualCamBackend: (backend) => {
-    set((state) => ({
+    const prevState = get();
+    const nextFmt = resolveEffectivePixelFormat(backend, prevState.params.transparent);
+    const nextVideoCfg: VideoOutputConfig = {
+      ...prevState.videoConfig,
+      pixelFormat: nextFmt,
+    };
+    const shouldHotSwitch =
+      prevState.telemetry.virtualCamActive &&
+      prevState.virtualCamBackend !== backend &&
+      !prevState.vcamTransitioning;
+
+    set({
       virtualCamBackend: backend,
-      videoConfig: {
-        ...state.videoConfig,
-        pixelFormat: backend === "unity-capture" ? "rgba" : "nv12",
-      },
-    }));
+      videoConfig: nextVideoCfg,
+    });
+
+    if (!shouldHotSwitch) return;
+
+    if (!isWailsDesktop()) {
+      const deviceLabel =
+        backend === "fisheye-vcam"
+          ? "Fisheye Lens Camera (预览模拟)"
+          : backend === "unity-capture"
+            ? "Unity Video Capture (预览模拟)"
+            : "OBS Virtual Camera (预览模拟)";
+      set((state) => ({
+        telemetry: {
+          ...state.telemetry,
+          virtualCamBackend: backend,
+          virtualCamDevice: deviceLabel,
+        },
+        statusBanner: `已无缝切换虚拟摄像头后端：${deviceLabel}`,
+      }));
+      return;
+    }
+
+    // 推流中切换虚拟摄像头后端：自动执行无竞态热切换（停止旧后端 -> 启动新后端）
+    const opSeq = ++vcamOpSeq;
+    set({ vcamTransitioning: true, statusBanner: "正在热切换虚拟摄像头后端..." });
+    void (async () => {
+      try {
+        if (!get().telemetry.recordingActive) {
+          globalFrameStreamer.setActive(false);
+        }
+        await Promise.race([
+          backendApi.stopVirtualCam(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ]);
+        if (opSeq !== vcamOpSeq) return;
+        const nextTel = await backendApi.startVirtualCam(backend, nextVideoCfg);
+        if (opSeq !== vcamOpSeq) return;
+        globalFrameStreamer.setActive(Boolean(nextTel.virtualCamActive || nextTel.recordingActive));
+        set({
+          telemetry: nextTel,
+          statusBanner: `已热切换虚拟摄像头至：${nextTel.virtualCamDevice}`,
+        });
+        void get().refreshVideoDevices();
+      } catch (err) {
+        if (opSeq === vcamOpSeq) {
+          set((state) => ({
+            telemetry: { ...state.telemetry, virtualCamActive: false, actualFps: 0 },
+            statusBanner: `切换虚拟摄像头后端失败: ${String(err)}`,
+          }));
+        }
+      } finally {
+        if (opSeq === vcamOpSeq) {
+          set({ vcamTransitioning: false });
+        }
+      }
+    })();
   },
 
   toggleHud: () => {
@@ -726,8 +1022,179 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }));
   },
 
+  closeVcamPreflight: () => {
+    if (get().vcamAuthorizing) return;
+    set({
+      vcamPreflightOpen: false,
+      vcamAuthError: "",
+    });
+  },
+
+  requestDriverPermission: async (backend, dllPath = "") => {
+    const updated = await backendApi.requestDriverPermission(backend, dllPath);
+    const prevCaps = get().capabilities;
+    if (prevCaps) {
+      const nextDrivers = prevCaps.virtualCamDrivers.some((d) => d.backend === updated.backend)
+        ? prevCaps.virtualCamDrivers.map((d) => (d.backend === updated.backend ? updated : d))
+        : [...prevCaps.virtualCamDrivers, updated];
+      set({
+        capabilities: {
+          ...prevCaps,
+          virtualCamDrivers: nextDrivers,
+        },
+      });
+    }
+    void get().refreshVideoDevices();
+    return updated;
+  },
+
+  startVirtualCamDirect: async (targetBackend, opts) => {
+    const state = get();
+    if (state.vcamTransitioning || state.vcamAuthorizing) return;
+
+    if (!isWailsDesktop()) {
+      const optimalFmt = resolveEffectivePixelFormat(targetBackend, state.params.transparent);
+      const effectiveCfg: VideoOutputConfig =
+        state.videoConfig.pixelFormat !== optimalFmt
+          ? { ...state.videoConfig, pixelFormat: optimalFmt }
+          : state.videoConfig;
+      const deviceLabel =
+        targetBackend === "fisheye-vcam"
+          ? "Fisheye Lens Camera (预览模拟)"
+          : targetBackend === "unity-capture"
+            ? "Unity Video Capture (预览模拟)"
+            : "OBS Virtual Camera (预览模拟)";
+      set((s) => ({
+        virtualCamBackend: targetBackend,
+        videoConfig: effectiveCfg,
+        vcamPreflightOpen: false,
+        vcamAuthError: "",
+        telemetry: {
+          ...s.telemetry,
+          virtualCamActive: true,
+          virtualCamBackend: targetBackend,
+          virtualCamDevice: deviceLabel,
+          targetFps: effectiveCfg.fps,
+          actualFps: effectiveCfg.fps,
+          canvasWidth: effectiveCfg.canvasWidth,
+          canvasHeight: effectiveCfg.canvasHeight,
+        },
+        statusBanner: `${opts?.statusPrefix ? `${opts.statusPrefix} · ` : ""}浏览器预览模拟推流已开启 (${deviceLabel} · ${effectiveCfg.canvasWidth}×${effectiveCfg.canvasHeight}@${effectiveCfg.fps}fps)`,
+      }));
+      triggerFirstLiveConfetti(get().resolvedTheme);
+      return;
+    }
+
+    const opSeq = ++vcamOpSeq;
+    set({
+      vcamTransitioning: true,
+      vcamPreflightOpen: false,
+      vcamAuthError: "",
+    });
+
+    try {
+      const { videoConfig, params } = get();
+      const optimalFmt = resolveEffectivePixelFormat(targetBackend, params.transparent);
+      const effectiveCfg: VideoOutputConfig =
+        videoConfig.pixelFormat !== optimalFmt
+          ? { ...videoConfig, pixelFormat: optimalFmt }
+          : videoConfig;
+
+      if (targetBackend !== get().virtualCamBackend || effectiveCfg !== videoConfig) {
+        set({
+          virtualCamBackend: targetBackend,
+          videoConfig: effectiveCfg,
+        });
+      }
+
+      const nextTel = await backendApi.startVirtualCam(targetBackend, effectiveCfg);
+      if (opSeq !== vcamOpSeq) {
+        return;
+      }
+      globalFrameStreamer.setActive(Boolean(nextTel.virtualCamActive || nextTel.recordingActive));
+
+      const spec = `${effectiveCfg.canvasWidth}×${effectiveCfg.canvasHeight}@${effectiveCfg.fps}fps`;
+      let banner = `虚拟摄像头已启动 (${nextTel.virtualCamDevice} · ${spec})`;
+      if (opts?.statusPrefix) {
+        banner = `${opts.statusPrefix} (${nextTel.virtualCamDevice} · ${spec})`;
+      } else if (opts?.userModeFallback) {
+        banner = `已按当前用户权限推流 (${nextTel.virtualCamDevice} · ${spec} · 管理员模式直播伴侣如需识别请升级系统级授权)`;
+      } else if (targetBackend === "fisheye-vcam") {
+        banner = `系统级权限已就绪 · 首要推送至 ${nextTel.virtualCamDevice} (${spec})`;
+      }
+
+      set({
+        telemetry: nextTel,
+        statusBanner: banner,
+      });
+      if (nextTel.virtualCamActive) {
+        triggerFirstLiveConfetti(get().resolvedTheme);
+      }
+      void get().refreshVideoDevices();
+    } catch (err) {
+      if (opSeq === vcamOpSeq) {
+        const cur = get().telemetry;
+        globalFrameStreamer.setActive(Boolean(cur.virtualCamActive || cur.recordingActive));
+        set({ statusBanner: `虚拟摄像头启动失败: ${cleanErrorMessage(err)}` });
+      }
+    } finally {
+      if (opSeq === vcamOpSeq) {
+        set({ vcamTransitioning: false });
+      }
+    }
+  },
+
+  authorizeAndStartVirtualCam: async (targetBackend = "fisheye-vcam") => {
+    const state = get();
+    if (state.vcamAuthorizing || state.vcamTransitioning) return;
+
+    const dllPath =
+      targetBackend === "fisheye-vcam"
+        ? state.vcamPreflight?.dllPath ||
+          state.capabilities?.virtualCamDrivers.find((d) => d.backend === "fisheye-vcam")?.dllPath ||
+          ""
+        : state.capabilities?.virtualCamDrivers.find((d) => d.backend === targetBackend)?.dllPath ||
+          "";
+
+    set({
+      vcamAuthorizing: true,
+      vcamAuthError: "",
+      statusBanner: "正在申请 Windows 管理员系统级驱动权限，请在 UAC 弹窗中确认...",
+    });
+
+    try {
+      await get().requestDriverPermission(targetBackend, dllPath);
+      set({
+        vcamAuthorizing: false,
+        vcamPreflightOpen: false,
+        vcamAuthError: "",
+      });
+      await get().startVirtualCamDirect(targetBackend, {
+        statusPrefix: "系统级管理员权限已授权 · 首要推送至",
+      });
+    } catch (err) {
+      const msg = cleanErrorMessage(err);
+      const isCancelled = /取消|cancel/i.test(msg);
+      const refreshedPreflight = await backendApi
+        .preflightVirtualCamStart(get().virtualCamBackend)
+        .catch(() => get().vcamPreflight);
+      set({
+        vcamAuthorizing: false,
+        vcamPreflight: refreshedPreflight,
+        vcamAuthError: isCancelled
+          ? "您取消了 Windows 管理员授权，可再次点击申请，或使用下方「仅当前用户权限推流」暂行测试。"
+          : msg,
+        statusBanner: isCancelled
+          ? "已取消虚拟摄像头管理员授权"
+          : `虚拟摄像头系统级权限申请失败: ${msg}`,
+      });
+    }
+  },
+
   toggleVirtualCam: async () => {
-    const { telemetry, virtualCamBackend, videoConfig } = get();
+    const { telemetry, virtualCamBackend, videoConfig, params, vcamTransitioning, vcamAuthorizing } =
+      get();
+    if (vcamTransitioning || vcamAuthorizing) return;
 
     if (!isWailsDesktop()) {
       if (telemetry.virtualCamActive) {
@@ -736,47 +1203,155 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           statusBanner: "虚拟摄像头预览模拟推流已停止",
         }));
       } else {
-        const deviceLabel =
-          virtualCamBackend === "unity-capture"
-            ? "Unity Video Capture (预览模拟)"
-            : "OBS Virtual Camera (预览模拟)";
-        set((state) => ({
-          telemetry: {
-            ...state.telemetry,
-            virtualCamActive: true,
-            virtualCamBackend,
-            virtualCamDevice: deviceLabel,
-            targetFps: videoConfig.fps,
-            actualFps: videoConfig.fps,
-            canvasWidth: videoConfig.canvasWidth,
-            canvasHeight: videoConfig.canvasHeight,
-          },
-          statusBanner: `浏览器预览模拟推流已开启 (${videoConfig.canvasWidth}×${videoConfig.canvasHeight}@${videoConfig.fps}fps · 桌面端直出 Win32 共享内存)`,
-        }));
-        triggerFirstLiveConfetti(get().resolvedTheme);
+        const preflight = await backendApi.preflightVirtualCamStart(virtualCamBackend);
+        if (preflight.shouldSwitchPrimary) {
+          set({
+            vcamPreflightOpen: true,
+            vcamPreflight: preflight,
+            vcamAuthError: "",
+          });
+          return;
+        }
+        await get().startVirtualCamDirect("fisheye-vcam");
       }
       return;
     }
 
-    try {
-      if (telemetry.virtualCamActive) {
-        await backendApi.stopVirtualCam();
+    if (telemetry.virtualCamActive) {
+      const opSeq = ++vcamOpSeq;
+      set({ vcamTransitioning: true });
+      try {
+        // 关键修复：先同步截断前端推流器与渲染节拍，再请求后端关闭共享内存，确保停止操作毫秒级响应、绝不卡死
+        if (!telemetry.recordingActive) {
+          globalFrameStreamer.setActive(false);
+        }
         set((state) => ({
-          telemetry: { ...state.telemetry, virtualCamActive: false, actualFps: 0 },
-          statusBanner: "虚拟摄像头已停止推流",
+          telemetry: {
+            ...state.telemetry,
+            virtualCamActive: false,
+            actualFps: state.telemetry.recordingActive ? state.telemetry.actualFps : 0,
+            lastError: "",
+          },
+          statusBanner: "正在停止虚拟摄像头推流...",
         }));
-      } else {
-        const nextTel = await backendApi.startVirtualCam(virtualCamBackend, videoConfig);
-        set({
-          telemetry: nextTel,
-          statusBanner: `虚拟摄像头已启动 (${nextTel.virtualCamDevice} · ${videoConfig.canvasWidth}×${videoConfig.canvasHeight}@${videoConfig.fps}fps)`,
-        });
-        if (nextTel.virtualCamActive) {
-          triggerFirstLiveConfetti(get().resolvedTheme);
+        await Promise.race([
+          backendApi.stopVirtualCam(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ]);
+        if (opSeq === vcamOpSeq) {
+          set((state) => ({
+            telemetry: {
+              ...state.telemetry,
+              virtualCamActive: false,
+              actualFps: state.telemetry.recordingActive ? state.telemetry.actualFps : 0,
+              lastError: "",
+            },
+            statusBanner: "虚拟摄像头已停止推流",
+          }));
+        }
+        void get().refreshVideoDevices();
+      } catch (err) {
+        if (opSeq === vcamOpSeq) {
+          const cur = get().telemetry;
+          globalFrameStreamer.setActive(Boolean(cur.virtualCamActive || cur.recordingActive));
+          set({ statusBanner: `停止虚拟摄像头失败: ${cleanErrorMessage(err)}` });
+        }
+      } finally {
+        if (opSeq === vcamOpSeq) {
+          set({ vcamTransitioning: false });
         }
       }
+      return;
+    }
+
+    // 开启推流前：实时执行首选虚拟摄像头通道校验与系统级权限诊断
+    const opSeq = ++vcamOpSeq;
+    set({
+      vcamTransitioning: true,
+      statusBanner: "正在校验首选虚拟摄像头与系统级权限...",
+    });
+
+    try {
+      const preflight = await backendApi.preflightVirtualCamStart(virtualCamBackend);
+      if (opSeq !== vcamOpSeq) return;
+
+      const prevCaps = get().capabilities;
+      if (prevCaps && preflight.drivers.length > 0) {
+        set({
+          capabilities: {
+            ...prevCaps,
+            virtualCamDrivers: preflight.drivers,
+          },
+        });
+      }
+
+      // 情况 1：首选 Fisheye Lens Camera 尚未获得 HKLM 系统级管理员权限 -> 弹出权限申请弹窗引导 UAC 授权
+      if (preflight.needsPermission) {
+        set({
+          vcamTransitioning: false,
+          vcamPreflightOpen: true,
+          vcamPreflight: preflight,
+          vcamAuthError: "",
+          statusBanner: "需要申请管理员系统级权限，确保优先推送至 Fisheye Lens Camera",
+        });
+        return;
+      }
+
+      // 情况 2：当前指向兼容备用驱动（OBS / Unity），但首要 Fisheye Lens Camera 已完成系统级授权
+      if (preflight.shouldSwitchPrimary) {
+        if (!preflight.fallbackUnavailable) {
+          // 备用驱动可用：弹窗引导确认优先切换至 Fisheye Lens Camera，同时也允许显式保留备用驱动
+          set({
+            vcamTransitioning: false,
+            vcamPreflightOpen: true,
+            vcamPreflight: preflight,
+            vcamAuthError: "",
+            statusBanner: "建议优先切换至应用专属「Fisheye Lens Camera」进行推流",
+          });
+          return;
+        }
+        // 备用驱动未注册或正被外部进程占用：自动无缝切回首要 Fisheye Lens Camera 并立即推流
+      }
+
+      // 情况 3：系统级权限已就绪且目标明确为首要 Fisheye Lens Camera -> 直接高速启动推流
+      const targetBackend: VirtualCamBackend = "fisheye-vcam";
+      const optimalFmt = resolveEffectivePixelFormat(targetBackend, params.transparent);
+      const effectiveCfg: VideoOutputConfig =
+        videoConfig.pixelFormat !== optimalFmt
+          ? { ...videoConfig, pixelFormat: optimalFmt }
+          : videoConfig;
+      if (targetBackend !== get().virtualCamBackend || effectiveCfg !== videoConfig) {
+        set({
+          virtualCamBackend: targetBackend,
+          videoConfig: effectiveCfg,
+        });
+      }
+
+      const nextTel = await backendApi.startVirtualCam(targetBackend, effectiveCfg);
+      if (opSeq !== vcamOpSeq) return;
+      globalFrameStreamer.setActive(Boolean(nextTel.virtualCamActive || nextTel.recordingActive));
+
+      const spec = `${effectiveCfg.canvasWidth}×${effectiveCfg.canvasHeight}@${effectiveCfg.fps}fps`;
+      set({
+        telemetry: nextTel,
+        statusBanner: preflight.fallbackUnavailable
+          ? `检测到备用驱动不可用，已自动优先推送至 ${nextTel.virtualCamDevice} (${spec})`
+          : `系统级权限已就绪 · 首要推送至 ${nextTel.virtualCamDevice} (${spec})`,
+      });
+      if (nextTel.virtualCamActive) {
+        triggerFirstLiveConfetti(get().resolvedTheme);
+      }
+      void get().refreshVideoDevices();
     } catch (err) {
-      set({ statusBanner: `虚拟摄像头操作失败: ${String(err)}` });
+      if (opSeq === vcamOpSeq) {
+        const cur = get().telemetry;
+        globalFrameStreamer.setActive(Boolean(cur.virtualCamActive || cur.recordingActive));
+        set({ statusBanner: `虚拟摄像头操作失败: ${cleanErrorMessage(err)}` });
+      }
+    } finally {
+      if (opSeq === vcamOpSeq) {
+        set({ vcamTransitioning: false });
+      }
     }
   },
 
@@ -806,19 +1381,28 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
 
+    const opSeq = ++vcamOpSeq;
     try {
       if (telemetry.recordingActive) {
+        if (!telemetry.virtualCamActive) {
+          globalFrameStreamer.setActive(false);
+        }
         const savedPath = await backendApi.stopRecording();
-        set((state) => ({
-          telemetry: { ...state.telemetry, recordingActive: false, recordingSeconds: 0 },
-          statusBanner: `录制已保存至: ${savedPath}`,
-        }));
+        if (opSeq === vcamOpSeq) {
+          set((state) => ({
+            telemetry: { ...state.telemetry, recordingActive: false, recordingSeconds: 0 },
+            statusBanner: `录制已保存至: ${savedPath}`,
+          }));
+        }
       } else {
         const outPath = await backendApi.startRecording(videoConfig, encoderConfig);
-        set((state) => ({
-          telemetry: { ...state.telemetry, recordingActive: true, recordingPath: outPath },
-          statusBanner: `开始硬件编码录制 (${encoderConfig.encoder}): ${outPath}`,
-        }));
+        if (opSeq === vcamOpSeq) {
+          globalFrameStreamer.setActive(true);
+          set((state) => ({
+            telemetry: { ...state.telemetry, recordingActive: true, recordingPath: outPath },
+            statusBanner: `开始硬件编码录制 (${encoderConfig.encoder}): ${outPath}`,
+          }));
+        }
       }
     } catch (err) {
       set({ statusBanner: `录制操作失败: ${String(err)}` });
@@ -850,8 +1434,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
 
+    if (telemetryPollInFlight || get().vcamTransitioning) return;
+    telemetryPollInFlight = true;
+    const opSeqAtStart = vcamOpSeq;
     try {
       const tel = await backendApi.getTelemetry();
+      // 若在轮询期间用户点击了启动/停止推流或录制，直接丢弃过期遥测，严防状态回滚复活
+      if (opSeqAtStart !== vcamOpSeq || get().vcamTransitioning) {
+        return;
+      }
+      globalFrameStreamer.setActive(Boolean(tel.virtualCamActive || tel.recordingActive));
       set((state) => {
         const baselineFps = state.videoConfig.fps || 30;
         const sampleFps =
@@ -867,15 +1459,46 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       });
     } catch {
       // 忽略偶发的遥测轮询失败
+    } finally {
+      telemetryPollInFlight = false;
     }
   },
 
   openShaderExporter: async () => {
-    const code = await backendApi.generateOBSShader(get().params);
-    set({ shaderPreviewText: code, shaderModalOpen: true });
+    try {
+      const code = await backendApi.generateOBSShader(get().params);
+      set({ shaderPreviewText: code, shaderModalOpen: true });
+    } catch (err) {
+      set({ statusBanner: `生成 OBS 着色器代码失败: ${String(err)}` });
+    }
   },
 
   setSettingsOpen: (open) => set({ settingsOpen: open }),
   setShaderModalOpen: (open) => set({ shaderModalOpen: open }),
   setStatusBanner: (msg) => set({ statusBanner: msg }),
 }));
+
+// 自动防抖持久化：水合完成后监听任意可持久化配置变更并落盘至 SQLite，
+// 遥测轮询与状态提示变更不会触发无意义写盘。
+useStudioStore.subscribe((state) => {
+  if (!state.settingsHydrated) return;
+  const snapshot = extractPersistedSettings(state);
+  const nextJson = JSON.stringify(snapshot);
+  if (nextJson === lastPersistedSnapshotJson) return;
+
+  if (persistDebounceTimer !== null) {
+    window.clearTimeout(persistDebounceTimer);
+  }
+  persistDebounceTimer = window.setTimeout(() => {
+    persistDebounceTimer = null;
+    const latest = useStudioStore.getState();
+    if (!latest.settingsHydrated) return;
+    const latestSnapshot = extractPersistedSettings(latest);
+    const latestJson = JSON.stringify(latestSnapshot);
+    if (latestJson === lastPersistedSnapshotJson) return;
+    lastPersistedSnapshotJson = latestJson;
+    void backendApi.saveSettings(latestSnapshot).catch(() => {
+      // 忽略瞬时保存异常，窗口退出前将再次强制落盘
+    });
+  }, PERSIST_DEBOUNCE_MS);
+});

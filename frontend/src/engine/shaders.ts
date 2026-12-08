@@ -80,7 +80,7 @@ uniform float uFeather;
 uniform float uVignette;
 uniform float uRimDark;
 uniform float uRimGlow;
-uniform int uRimStyle;       // 镜圈特效：0=经典黑边, 1=棱镜彩虹, 2=铸铁井盖, 3=金属镜筒, 4=赛博流光, 5=胶片漏光, 6=冰晶霜华, 7=战术目镜
+uniform int uRimStyle;       // 镜圈特效：0=经典黑边, 1=棱镜彩虹, 2=铸铁井盖, 3=金属镜筒, 4=赛博流光, 5=胶片漏光, 6=冰晶霜华, 7=战术目镜, 8=实体猫眼
 uniform float uRimIntensity; // 镜圈特效强度 0.0..1.5
 uniform float uRimWidth;     // 镜圈特效宽度倍率 0.35..1.85
 uniform float uRimHue;       // 镜圈色调/相位偏移 -180..180°
@@ -127,6 +127,13 @@ vec2 sampleCroppedUv(vec2 localUv) {
   centered *= uFlip;
   vec2 upright = centered * uCropScale + uCropOffset;
   return clamp(0.5 + rotateCentered(upright, uRotateMode), vec2(0.0005), vec2(0.9995));
+}
+
+// 从 1/4 分辨率模糊纹理采样经过与前景一致裁剪/平移的柔焦边缘色彩（供实体猫眼玻璃斜边内反光使用）
+vec3 sampleCroppedBlurredEdge(vec2 localUv) {
+  vec2 bUv = 0.5 + (localUv - 0.5) * uCropScale + uCropOffset * uFlip;
+  vec2 clamped = clamp(bUv, vec2(0.002), vec2(0.998));
+  return applyColorGrade(texture(uBlurTex, clamped).rgb);
 }
 
 vec3 sampleCoverBlurred(vec2 canvasUv) {
@@ -372,7 +379,7 @@ float manholeHeight(float u, float a, float w, out float slotMask) {
   return clamp(h, 0.0, 1.0);
 }
 
-vec4 applyRimStyle(vec4 baseOut, vec2 p, float t, float ang) {
+vec4 applyRimStyle(vec4 baseOut, vec2 p, float t, float ang, vec3 rimEdgeCol) {
   float inten = clamp(uRimIntensity, 0.0, 1.5);
   if (uRimStyle == 0 || inten <= 0.001) {
     return baseOut;
@@ -734,6 +741,77 @@ vec4 applyRimStyle(vec4 baseOut, vec2 p, float t, float ang) {
     return outCol;
   }
 
+  // ---------------- 8. 实体猫眼 (Physical Clip-On Fisheye Optical Barrel) ----------------
+  if (uRimStyle == 8) {
+    float d = (t - 1.0) / w;
+    float edgeLuma = dot(rimEdgeCol, vec3(0.2126, 0.7152, 0.0722));
+    float solidOpacity = clamp(inten, 0.0, 1.0);
+    float shimmer = uRimSpeed > 0.001
+      ? (0.94 + 0.06 * cos(ang * 2.0 - phase * 1.05))
+      : 1.0;
+
+    // 1. 光圈内沿柔和场曲虚化过渡 (d: -0.065 .. 0.0)
+    float edgeDefocus = smoothstep(-0.065, -0.005, d)
+      * (1.0 - smoothstep(0.0, 0.015, d)) * 0.42 * solidOpacity;
+    outCol.rgb = mix(outCol.rgb, rimEdgeCol, edgeDefocus);
+
+    // 2. 内沿暖琥珀横向色散边（蓝通道提前衰减、红金通道保持通透）
+    float warmBand = exp(-pow((d + 0.022) / 0.018, 2.0)) * clamp(inten, 0.0, 1.2);
+    vec3 warmAtten = vec3(1.0 + 0.06 * warmBand, 1.0 - 0.035 * warmBand, 1.0 - 0.22 * warmBand);
+    if (abs(hueRad) > 0.001) {
+      vec3 warmShifted = hueShift(clamp(outCol.rgb * warmAtten, 0.0, 1.0), hueRad * 0.35 * warmBand);
+      outCol.rgb = mix(outCol.rgb, warmShifted, clamp(warmBand, 0.0, 1.0));
+    } else {
+      outCol.rgb = clamp(outCol.rgb * warmAtten, 0.0, 1.0);
+    }
+
+    // 3. 光学光圈止口与冰蓝/青灰折射色散细环 (d ≈ -0.001)
+    float gapFill = smoothstep(-0.026, -0.006, d)
+      * (1.0 - smoothstep(0.004, 0.022, d)) * solidOpacity;
+    outCol.rgb = max(outCol.rgb, rimEdgeCol * 0.56 * gapFill);
+
+    float stopZone = exp(-pow((d + 0.001) / 0.015, 2.0)) * clamp(inten, 0.0, 1.25);
+    vec3 coolGlass = vec3(
+      rimEdgeCol.r * 0.60 + 0.032,
+      rimEdgeCol.g * 0.65 + 0.038,
+      rimEdgeCol.b * 0.78 + 0.058
+    );
+    if (abs(hueRad) > 0.001) {
+      coolGlass = hueShift(clamp(coolGlass, 0.0, 1.0), hueRad);
+    }
+    outCol.rgb = mix(outCol.rgb, clamp(coolGlass, 0.0, 1.0), clamp(stopZone * 0.80, 0.0, 0.86));
+
+    // 4. 弯曲玻璃斜边内反光环（随周边真实画面明暗自适应：亮墙呈暖光玻璃唇边，暗前景呈哑光黑棕镜筒倒角）
+    float bevelEnv = smoothstep(-0.004, 0.013, d) * (1.0 - smoothstep(0.020, 0.056, d));
+    vec3 bevelScene = rimEdgeCol * vec3(0.80, 0.71, 0.62) * shimmer;
+    float satinPeak = exp(-pow((d - 0.019) / 0.017, 2.0));
+    vec3 satinSpec = vec3(0.185, 0.132, 0.150) * (0.55 + 0.50 * satinPeak);
+    if (abs(hueRad) > 0.001) {
+      satinSpec = hueShift(satinSpec, hueRad * 0.4);
+    }
+    vec3 bevelCol = bevelScene * 0.82 + satinSpec * (1.0 - 0.55 * edgeLuma);
+    float bevelMix = clamp(bevelEnv * clamp(inten, 0.0, 1.2), 0.0, 0.96);
+    outCol.rgb = mix(outCol.rgb, clamp(bevelCol, 0.0, 1.0), bevelMix);
+
+    // 5. 柔焦暗调哑光物理镜筒外框（d > +0.024 渐进过渡至深暗炭棕黑）
+    float housingMask = smoothstep(0.024, 0.064, d) * solidOpacity;
+    if (uTransparent == 1) {
+      float outerAlpha = 1.0 - smoothstep(0.020, 0.056, d);
+      outCol.a = clamp(max(outCol.a, max(stopZone * 0.85, bevelMix) * outerAlpha), 0.0, 1.0);
+      outCol.rgb *= outerAlpha;
+    } else {
+      float cornerFalloff = 1.0 - 0.44 * smoothstep(0.06, 0.44, d);
+      vec3 barrelTint = vec3(0.112, 0.076, 0.092);
+      if (abs(hueRad) > 0.001) {
+        barrelTint = hueShift(barrelTint, hueRad * 0.35);
+      }
+      vec3 barrelCol = (barrelTint + rimEdgeCol * 0.038) * cornerFalloff;
+      barrelCol += vec3(0.045, 0.030, 0.034) * exp(-pow((d - 0.044) / 0.020, 2.0));
+      outCol.rgb = mix(outCol.rgb, clamp(barrelCol, 0.0, 1.0), housingMask);
+    }
+    return outCol;
+  }
+
   return outCol;
 }
 
@@ -806,6 +884,8 @@ void main() {
     float effChroma = uChroma;
     if (uRimStyle == 1 && uRimIntensity > 0.001) {
       effChroma += 0.24 * clamp(uRimIntensity, 0.0, 1.2) * smoothstep(0.76, 1.0, tt);
+    } else if (uRimStyle == 8 && uRimIntensity > 0.001) {
+      effChroma += 0.18 * clamp(uRimIntensity, 0.0, 1.2) * smoothstep(0.84, 1.0, tt);
     }
     if (effChroma > 0.001) {
       vec2 off = dir * tt * tt * 0.012 * effChroma;
@@ -834,10 +914,26 @@ void main() {
     }
   }
 
-  // 镜圈边缘创意特效（彩虹棱镜 / 铸铁井盖 / 金属镜筒 / 赛博流光 / 胶片漏光 / 冰晶霜华 / 战术目镜）
-  if (!isCompareOriginalSide && uRimStyle > 0) {
+  // 镜圈边缘创意特效（彩虹棱镜 / 铸铁井盖 / 金属镜筒 / 赛博流光 / 胶片漏光 / 冰晶霜华 / 战术目镜 / 实体猫眼）
+  if (!isCompareOriginalSide && uRimStyle > 0 && (uRimStyle != 8 || inStrip)) {
     float ang = atan(p.y, p.x);
-    outColor = applyRimStyle(outColor, p, t, ang);
+    vec3 rimEdgeCol = vec3(0.0);
+    if (uRimStyle == 8) {
+      vec2 dirEdge = p / max(r, 0.00001);
+      float sEdge = 0.90;
+      if (uFisheye > 0.001) {
+        sEdge = (exp(uFisheye * 0.90) - 1.0) / (exp(uFisheye) - 1.0);
+      }
+      sEdge = sEdge / max(uZoom, 0.05);
+      vec2 tanDir = vec2(-dirEdge.y, dirEdge.x);
+      vec2 eUv = 0.5 + dirEdge * sEdge * 0.5;
+      // 结合 1/4 分辨率模糊纹理与切向 3 抽头柔化，确保玻璃斜边内反光丝滑无重影
+      rimEdgeCol = sampleCroppedBlurredEdge(eUv) * 0.46
+        + sampleCroppedBlurredEdge(eUv + tanDir * 0.022) * 0.27
+        + sampleCroppedBlurredEdge(eUv - tanDir * 0.022) * 0.27;
+      rimEdgeCol *= 1.0 - uVignette * 0.55;
+    }
+    outColor = applyRimStyle(outColor, p, t, ang, rimEdgeCol);
   }
 
   // 圆镜边缘光学玻璃/流光光环（仅作用于鱼眼渲染一侧）
@@ -869,11 +965,11 @@ void main() {
 `;
 
 /**
- * 阶段 3：GPU 侧 RGBA -> BT.709 NV12 双平面打包着色器。
+ * 阶段 3：GPU 侧 RGBA -> NV12 双平面高精度打包着色器（支持 Rec.709 / Rec.601 与 Limited / Full 动态范围）。
  * 目标 FBO 尺寸：宽 = CanvasWidth / 4，高 = CanvasHeight * 1.5（RGBA8）。
- * - 行 [0 .. H-1]：每个 RGBA8 像素打包 4 个水平 Y 亮度字节 (Y0, Y1, Y2, Y3)，
- *   并自上而下采样（翻转 WebGL 底部原点坐标），使 DirectShow 收到正确的正立 NV12 画面。
- * - 行 [H .. H*1.5-1]：每个 RGBA8 像素打包 2 组交错 UV 色度对 (U0, V0, U1, V1)。
+ * - 使用整数 texelFetch 零子像素插值模糊地按 DirectShow 自上而下行序读取合成帧；
+ * - 行 [0 .. H-1]：每个 RGBA8 像素打包 4 个水平 Y 亮度字节 (Y0, Y1, Y2, Y3)；
+ * - 行 [H .. H*1.5-1]：每个 RGBA8 像素打包 2 组 2×2 均值下采样交错 UV 色度对 (U0, V0, U1, V1)。
  */
 export const RGBA_TO_NV12_PACK_FRAG_GLSL300 = `#version 300 es
 precision highp float;
@@ -881,55 +977,144 @@ out vec4 fragColor;
 
 uniform sampler2D uCompositeTex;
 uniform vec2 uCanvasSize; // 输出画布尺寸 (W, H)，要求 W 为 4 的倍数、H 为 2 的倍数
+uniform int uColorSpace;  // 0 = Rec.709 (高清直播标准), 1 = Rec.601
+uniform int uColorRange;  // 0 = Partial Limited (16-235), 1 = Full (0-255)
 
-float rgbToY709(vec3 rgb) {
+float rgbToY(vec3 rgb) {
+  if (uColorSpace == 1) {
+    if (uColorRange == 1) {
+      return clamp(0.299000 * rgb.r + 0.587000 * rgb.g + 0.114000 * rgb.b, 0.0, 1.0);
+    }
+    return clamp((0.256788 * rgb.r + 0.504129 * rgb.g + 0.097906 * rgb.b) + (16.0 / 255.0), 16.0 / 255.0, 235.0 / 255.0);
+  }
+  if (uColorRange == 1) {
+    return clamp(0.212600 * rgb.r + 0.715200 * rgb.g + 0.072200 * rgb.b, 0.0, 1.0);
+  }
   return clamp((0.182586 * rgb.r + 0.614231 * rgb.g + 0.062007 * rgb.b) + (16.0 / 255.0), 16.0 / 255.0, 235.0 / 255.0);
 }
 
-vec2 rgbToUV709(vec3 rgb) {
+vec2 rgbToUV(vec3 rgb) {
+  if (uColorSpace == 1) {
+    if (uColorRange == 1) {
+      float u = (-0.168736 * rgb.r - 0.331264 * rgb.g + 0.500000 * rgb.b) + (128.0 / 255.0);
+      float v = ( 0.500000 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b) + (128.0 / 255.0);
+      return clamp(vec2(u, v), vec2(0.0), vec2(1.0));
+    }
+    float u = (-0.148223 * rgb.r - 0.290993 * rgb.g + 0.439216 * rgb.b) + (128.0 / 255.0);
+    float v = ( 0.439216 * rgb.r - 0.367788 * rgb.g - 0.071427 * rgb.b) + (128.0 / 255.0);
+    return clamp(vec2(u, v), vec2(16.0 / 255.0), vec2(240.0 / 255.0));
+  }
+  if (uColorRange == 1) {
+    float u = (-0.114572 * rgb.r - 0.385428 * rgb.g + 0.500000 * rgb.b) + (128.0 / 255.0);
+    float v = ( 0.500000 * rgb.r - 0.454153 * rgb.g - 0.045847 * rgb.b) + (128.0 / 255.0);
+    return clamp(vec2(u, v), vec2(0.0), vec2(1.0));
+  }
   float u = (-0.100644 * rgb.r - 0.338572 * rgb.g + 0.439216 * rgb.b) + (128.0 / 255.0);
   float v = ( 0.439216 * rgb.r - 0.398942 * rgb.g - 0.040274 * rgb.b) + (128.0 / 255.0);
   return clamp(vec2(u, v), vec2(16.0 / 255.0), vec2(240.0 / 255.0));
 }
 
-// 按 DirectShow 自上而下行序采样合成纹理（第 0 行对应视觉顶部）
-vec3 sampleTopDown(float x, float topDownRow) {
-  float u = (x + 0.5) / uCanvasSize.x;
-  float v = 1.0 - ((topDownRow + 0.5) / uCanvasSize.y);
-  return texture(uCompositeTex, vec2(u, v)).rgb;
+// 整数像素精确自上而下采样（第 0 行对应视觉顶部），完全消除浮点 UV 采样误差与二次柔化
+vec3 fetchTopDown(int x, int topDownRow, int maxX, int maxY) {
+  int cx = clamp(x, 0, maxX);
+  int cy = clamp(maxY - topDownRow, 0, maxY);
+  return texelFetch(uCompositeTex, ivec2(cx, cy), 0).rgb;
 }
 
 void main() {
-  float outX = floor(gl_FragCoord.x); // 0 .. (W/4 - 1)
-  float outY = floor(gl_FragCoord.y); // 0 .. (H*1.5 - 1)
-  float baseX = outX * 4.0;
-  float H = uCanvasSize.y;
+  int outX = int(gl_FragCoord.x);
+  int outY = int(gl_FragCoord.y);
+  int baseX = outX * 4;
+  int W = int(uCanvasSize.x + 0.5);
+  int H = int(uCanvasSize.y + 0.5);
+  int maxX = W - 1;
+  int maxY = H - 1;
 
   if (outY < H) {
     // Y 亮度平面行
-    float y0 = rgbToY709(sampleTopDown(baseX + 0.0, outY));
-    float y1 = rgbToY709(sampleTopDown(baseX + 1.0, outY));
-    float y2 = rgbToY709(sampleTopDown(baseX + 2.0, outY));
-    float y3 = rgbToY709(sampleTopDown(baseX + 3.0, outY));
+    float y0 = rgbToY(fetchTopDown(baseX + 0, outY, maxX, maxY));
+    float y1 = rgbToY(fetchTopDown(baseX + 1, outY, maxX, maxY));
+    float y2 = rgbToY(fetchTopDown(baseX + 2, outY, maxX, maxY));
+    float y3 = rgbToY(fetchTopDown(baseX + 3, outY, maxX, maxY));
     fragColor = vec4(y0, y1, y2, y3);
   } else {
-    // UV 交错色度平面行（2×2 色度下采样）
-    float uvRow = (outY - H) * 2.0;
+    // UV 交错色度平面行（2×2 色度均值下采样）
+    int uvRow = (outY - H) * 2;
     vec3 c0 = 0.25 * (
-      sampleTopDown(baseX + 0.0, uvRow) +
-      sampleTopDown(baseX + 1.0, uvRow) +
-      sampleTopDown(baseX + 0.0, uvRow + 1.0) +
-      sampleTopDown(baseX + 1.0, uvRow + 1.0)
+      fetchTopDown(baseX + 0, uvRow, maxX, maxY) +
+      fetchTopDown(baseX + 1, uvRow, maxX, maxY) +
+      fetchTopDown(baseX + 0, uvRow + 1, maxX, maxY) +
+      fetchTopDown(baseX + 1, uvRow + 1, maxX, maxY)
     );
     vec3 c1 = 0.25 * (
-      sampleTopDown(baseX + 2.0, uvRow) +
-      sampleTopDown(baseX + 3.0, uvRow) +
-      sampleTopDown(baseX + 2.0, uvRow + 1.0) +
-      sampleTopDown(baseX + 3.0, uvRow + 1.0)
+      fetchTopDown(baseX + 2, uvRow, maxX, maxY) +
+      fetchTopDown(baseX + 3, uvRow, maxX, maxY) +
+      fetchTopDown(baseX + 2, uvRow + 1, maxX, maxY) +
+      fetchTopDown(baseX + 3, uvRow + 1, maxX, maxY)
     );
-    vec2 uv0 = rgbToUV709(c0);
-    vec2 uv1 = rgbToUV709(c1);
+    vec2 uv0 = rgbToUV(c0);
+    vec2 uv1 = rgbToUV(c1);
     fragColor = vec4(uv0.x, uv0.y, uv1.x, uv1.y);
   }
+}
+`;
+
+/**
+ * 阶段 2.5：AMD FidelityFX CAS（Contrast Adaptive Sharpening）GPU 对比度自适应清晰度增强着色器。
+ * 专门弥补鱼眼中心光学放大（~2.4x）与 OBS Virtual Camera NV12 4:2:0 色度下采样导致的细节柔化：
+ * - 在低中对比度纹理区（睫毛、发丝、肤质、文字）精准提锐；
+ * - 在高对比度硬边处自动收敛权重，彻底避免传统锐化的白边光晕与暗部噪点放大；
+ * - 严格位于鱼眼合成阶段之后，零改动任何鱼眼畸变/暗角/羽化数学公式。
+ */
+export const CAS_SHARPEN_FRAG_GLSL300 = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+
+uniform sampler2D uTex;
+uniform vec2 uTexSize;
+uniform float uSharpness;    // 0.0 (关闭) .. 1.0 (高清晰度)
+uniform float uCompareSplit; // > 0 时仅对右侧鱼眼画面施加清晰度增强，保持左侧原画基准
+
+vec3 fetchClamp(ivec2 p, ivec2 maxCoord) {
+  return texelFetch(uTex, clamp(p, ivec2(0), maxCoord), 0).rgb;
+}
+
+void main() {
+  ivec2 coord = ivec2(gl_FragCoord.xy);
+  ivec2 maxCoord = ivec2(uTexSize + 0.5) - ivec2(1);
+  vec4 centerSample = texelFetch(uTex, clamp(coord, ivec2(0), maxCoord), 0);
+
+  float s = clamp(uSharpness, 0.0, 1.0);
+  if (s <= 0.001) {
+    fragColor = centerSample;
+    return;
+  }
+  if (uCompareSplit >= 0.005 && uCompareSplit <= 0.995) {
+    float normX = (float(coord.x) + 0.5) / max(uTexSize.x, 1.0);
+    if (normX < uCompareSplit) {
+      fragColor = centerSample;
+      return;
+    }
+  }
+
+  vec3 e = centerSample.rgb;
+  vec3 b = fetchClamp(coord + ivec2( 0, -1), maxCoord);
+  vec3 d = fetchClamp(coord + ivec2(-1,  0), maxCoord);
+  vec3 f = fetchClamp(coord + ivec2( 1,  0), maxCoord);
+  vec3 h = fetchClamp(coord + ivec2( 0,  1), maxCoord);
+
+  vec3 mnRGB = min(min(min(d, e), min(f, b)), h);
+  vec3 mxRGB = max(max(max(d, e), max(f, b)), h);
+
+  vec3 rcpMx = 1.0 / max(mxRGB, vec3(1e-4));
+  vec3 amp = clamp(min(mnRGB, 1.0 - mxRGB) * rcpMx, 0.0, 1.0);
+  amp = sqrt(amp);
+
+  float peak = -1.0 / mix(8.0, 5.0, s);
+  vec3 w = amp * peak * s;
+  vec3 rcpW = 1.0 / (1.0 + 4.0 * w);
+  vec3 outRgb = clamp(((b + d + f + h) * w + e) * rcpW, 0.0, 1.0);
+
+  fragColor = vec4(outRgb, centerSample.a);
 }
 `;

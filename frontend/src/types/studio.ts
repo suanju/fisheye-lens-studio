@@ -1,5 +1,6 @@
 export type SidesMode = "blur" | "ambient" | "grid" | "black" | "white" | "custom";
 export type RimStyle =
+  | "cateye"
   | "classic"
   | "rainbow"
   | "manhole"
@@ -24,6 +25,16 @@ export interface RimStyleMeta {
 }
 
 export const RIM_STYLE_CATALOG: RimStyleMeta[] = [
+  {
+    value: "cateye",
+    label: "实体猫眼",
+    shortLabel: "猫眼",
+    tagline: "1:1 外置鱼眼琥珀冰蓝折射与柔焦镜筒",
+    hueHint: "微调玻璃边缘折射色散与暗调镜筒色调",
+    defaultIntensity: 1.0,
+    defaultWidth: 1.0,
+    defaultSpeed: 0.0,
+  },
   {
     value: "classic",
     label: "经典黑边",
@@ -114,7 +125,20 @@ export const RIM_STYLE_META_MAP: Record<RimStyle, RimStyleMeta> = RIM_STYLE_CATA
   {} as Record<RimStyle, RimStyleMeta>
 );
 export type SourceKind = "testcard" | "camera" | "image" | "video";
-export type VirtualCamBackend = "obs-sharedmem" | "unity-capture";
+export type VirtualCamBackend = "fisheye-vcam" | "obs-sharedmem" | "unity-capture";
+export type DriverRegistrationScope = "system" | "user" | "none";
+export type VideoDeviceKind =
+  | "physical"
+  | "companion-virtual"
+  | "thirdparty-virtual"
+  | "privacy-placeholder"
+  | "self-output";
+export type CameraPermissionState =
+  | "checking"
+  | "granted"
+  | "prompt"
+  | "denied"
+  | "unsupported";
 export type PresetCategory =
   | "classic"
   | "portrait"
@@ -173,6 +197,7 @@ export interface VideoOutputConfig {
   pixelFormat: "nv12" | "rgba";
   colorSpace: "rec709" | "rec601";
   colorRange: "partial" | "full";
+  sharpness?: number;
 }
 
 export interface CaptureDecodeConfig {
@@ -212,14 +237,47 @@ export interface VirtualCamDriverStatus {
   displayName: string;
   clsid: string;
   registered: boolean;
+  systemRegistered: boolean;
+  userRegistered: boolean;
+  registrationScope: DriverRegistrationScope;
+  recommended?: boolean;
+  needsAdminUpgrade?: boolean;
   dllPath: string;
   supportsAlpha: boolean;
+  occupiedExternally?: boolean;
   notes: string;
+}
+
+export interface VirtualCamPreflight {
+  requestedBackend: VirtualCamBackend;
+  recommendedBackend: VirtualCamBackend;
+  targetBackend: VirtualCamBackend;
+  targetDisplayName: string;
+  isPrimaryTarget: boolean;
+  shouldSwitchPrimary: boolean;
+  fallbackUnavailable: boolean;
+  needsPermission: boolean;
+  canFallbackUserMode: boolean;
+  registrationScope: DriverRegistrationScope;
+  dllPath: string;
+  reason: string;
+  drivers: VirtualCamDriverStatus[];
 }
 
 export interface DirectShowDevice {
   name: string;
   alternativeName: string;
+  isVirtual?: boolean;
+  deviceKind?: VideoDeviceKind;
+  clsid?: string;
+  driverPath?: string;
+  outputBackend?: VirtualCamBackend | "";
+}
+
+export interface VideoDeviceSnapshot {
+  directShowDevices: DirectShowDevice[];
+  virtualCamDrivers: VirtualCamDriverStatus[];
+  probedAt: string;
 }
 
 export interface SystemCapabilities {
@@ -231,6 +289,7 @@ export interface SystemCapabilities {
   directShowDevices: DirectShowDevice[];
   virtualCamDrivers: VirtualCamDriverStatus[];
   frameStreamWsUrl: string;
+  frameStreamBridgeUrl?: string;
   frameStreamHttp: string;
   frameStreamToken: string;
 }
@@ -252,7 +311,59 @@ export interface RuntimeTelemetry {
   lastError: string;
 }
 
+export interface AppSettings {
+  version: number;
+  activePresetId: string;
+  params: FisheyeParams;
+  videoConfig: VideoOutputConfig;
+  captureConfig: CaptureDecodeConfig;
+  encoderConfig: EncoderRecordConfig;
+  virtualCamBackend: VirtualCamBackend;
+  themeMode: ThemeMode;
+  presetDockOpen: boolean;
+  hudVisible: boolean;
+  compareMode: boolean;
+  compareSplit: number;
+  selectedCameraId: string;
+  selectedCameraLabel: string;
+  updatedAt?: string;
+}
+
 export const DEFAULT_FISHEYE_PARAMS: FisheyeParams = {
+  srcAspect: 0.5625,
+  circleR: 1.38,
+  fisheye: 1.5,
+  zoom: 1.04,
+  feather: 0.026,
+  vignette: 0.14,
+  rimDark: 0.14,
+  edgeBlur: 0.5,
+  chroma: 0.14,
+  transparent: false,
+  sidesMode: "blur",
+  customBgColor: "#09090b",
+  bgBlur: 30,
+  bgDark: 0.65,
+  cropMode: "9:16",
+  circleScale: 1.0,
+  panX: 0.0,
+  panY: 0.0,
+  rotateDeg: 0,
+  mirrorX: false,
+  flipY: false,
+  brightness: 0.0,
+  contrast: 1.0,
+  saturation: 1.0,
+  temperature: 0.0,
+  rimGlow: 0.0,
+  rimStyle: "cateye",
+  rimIntensity: 1.0,
+  rimWidth: 1.0,
+  rimHue: 0.0,
+  rimSpeed: 0.0,
+};
+
+export const CLASSIC_FISHEYE_PARAMS: FisheyeParams = {
   srcAspect: 0.5625,
   circleR: 0.98,
   fisheye: 1.45,
@@ -293,14 +404,15 @@ export const DEFAULT_VIDEO_CONFIG: VideoOutputConfig = {
   pixelFormat: "nv12",
   colorSpace: "rec709",
   colorRange: "partial",
+  sharpness: 0.45,
 };
 
 export const DEFAULT_CAPTURE_CONFIG: CaptureDecodeConfig = {
   deviceId: "",
   deviceName: "",
-  preferredWidth: 1920,
-  preferredHeight: 1080,
-  preferredFps: 30,
+  preferredWidth: 0,
+  preferredHeight: 0,
+  preferredFps: 0,
   inputFormat: "mjpeg",
   hardwareDecode: "d3d11va",
 };
@@ -313,6 +425,23 @@ export const DEFAULT_ENCODER_CONFIG: EncoderRecordConfig = {
   preset: "veryfast",
   container: "mp4",
   outputDir: "recordings",
+};
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  version: 2,
+  activePresetId: "builtin-clipon-cateye",
+  params: { ...DEFAULT_FISHEYE_PARAMS },
+  videoConfig: { ...DEFAULT_VIDEO_CONFIG },
+  captureConfig: { ...DEFAULT_CAPTURE_CONFIG },
+  encoderConfig: { ...DEFAULT_ENCODER_CONFIG },
+  virtualCamBackend: "fisheye-vcam",
+  themeMode: "dark",
+  presetDockOpen: true,
+  hudVisible: true,
+  compareMode: false,
+  compareSplit: 0.5,
+  selectedCameraId: "",
+  selectedCameraLabel: "",
 };
 
 const NUMERIC_PARAM_KEYS: Array<keyof FisheyeParams> = [
