@@ -102,6 +102,14 @@ function MiniLensEmblem({ params }: { params: FisheyeParams }) {
     >
       <svg viewBox="0 0 40 40" className="h-full w-full">
         <defs>
+          <radialGradient id={`${uid}-ce`} cx="50%" cy="50%" r="50%">
+            <stop offset="58%" stopColor="#09090b" stopOpacity={0} />
+            <stop offset="70%" stopColor="#d99b52" stopOpacity={0.9} />
+            <stop offset="78%" stopColor="#7690b2" stopOpacity={0.95} />
+            <stop offset="87%" stopColor="#b5977e" stopOpacity={0.85} />
+            <stop offset="96%" stopColor="#24191e" stopOpacity={0.95} />
+            <stop offset="100%" stopColor="#120c0f" stopOpacity={1} />
+          </radialGradient>
           <radialGradient id={`${uid}-rb`} cx="50%" cy="50%" r="50%">
             <stop offset="62%" stopColor="#09090b" stopOpacity={0} />
             <stop offset="72%" stopColor="#ef4444" stopOpacity={0.95} />
@@ -123,6 +131,9 @@ function MiniLensEmblem({ params }: { params: FisheyeParams }) {
         </defs>
 
         {/* 镜圈创意边缘特效外环示意 */}
+        {rimStyle === "cateye" && (
+          <circle cx={20} cy={20} r={r + 3.4} fill={`url(#${uid}-ce)`} />
+        )}
         {rimStyle === "rainbow" && (
           <circle cx={20} cy={20} r={r + 3.2} fill={`url(#${uid}-rb)`} />
         )}

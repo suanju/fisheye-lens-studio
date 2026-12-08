@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -23,6 +23,7 @@ import {
   StudioSelect,
   Textarea,
 } from "@/components/ui/studio-primitives";
+import { copyTextToClipboard, downloadTextFile } from "@/lib/fileExport";
 import { cn } from "@/lib/utils";
 import { useStudioStore } from "@/store/useStudioStore";
 import {
@@ -79,18 +80,28 @@ export function PresetManagerDialog() {
   const [exportedJson, setExportedJson] = useState("");
   const [importJsonText, setImportJsonText] = useState("");
   const [copiedJson, setCopiedJson] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const customPresets = useMemo(() => presets.filter((p) => !p.builtIn), [presets]);
   const builtInCount = useMemo(() => presets.filter((p) => p.builtIn).length, [presets]);
 
-  // 弹窗打开时同步目标预设与表单字段
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 仅在弹窗打开或外部目标变更时初始化页签与编辑表单，避免内部收藏/新建/克隆触发 presets 变化时意外重置页签或清空提示
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setFeedbackMsg("");
 
+    const latestPresets = useStudioStore.getState().presets;
     const editable = targetId
-      ? presets.find((p) => p.id === targetId && !p.builtIn) || null
+      ? latestPresets.find((p) => p.id === targetId && !p.builtIn) || null
       : null;
 
     if (editable) {
@@ -108,7 +119,7 @@ export function PresetManagerDialog() {
       setTagsText("直播伴侣, 自定义");
       setOverwriteParamsWithLive(true);
     }
-  }, [initialTab, open, presets, targetId]);
+  }, [initialTab, open, targetId]);
 
   const selectPresetForEdit = (id: string | null) => {
     setFeedbackMsg("");
@@ -191,20 +202,32 @@ export function PresetManagerDialog() {
 
   const handleCopyExportJson = async () => {
     if (!exportedJson) return;
-    await navigator.clipboard.writeText(exportedJson);
-    setCopiedJson(true);
-    window.setTimeout(() => setCopiedJson(false), 1500);
+    const ok = await copyTextToClipboard(exportedJson);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    if (ok) {
+      setCopiedJson(true);
+      setFeedbackMsg("已复制导出 JSON 至剪贴板");
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedJson(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    } else {
+      setFeedbackMsg("剪贴板写入受限，请手动选中文本框复制");
+    }
   };
 
   const handleDownloadExportJson = () => {
     if (!exportedJson) return;
-    const blob = new Blob([exportedJson], { type: "application/json;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "fisheye-studio-presets.json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const ok = downloadTextFile(
+      exportedJson,
+      "fisheye-studio-presets.json",
+      "application/json;charset=utf-8"
+    );
+    if (ok) {
+      setFeedbackMsg("已下载预设包 fisheye-studio-presets.json");
+    }
   };
 
   const handleImportJson = async () => {
@@ -243,7 +266,7 @@ export function PresetManagerDialog() {
     >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="w-80">
+          <div className="w-80 shrink-0">
             <AnimatedSegmentedControl
               layoutId="preset-manager-tabs"
               value={tab}
@@ -257,8 +280,10 @@ export function PresetManagerDialog() {
           </div>
 
           {feedbackMsg && (
-            <StatusPill tone="info" className="max-w-sm truncate">
-              {feedbackMsg}
+            <StatusPill tone="info" className="min-w-0 max-w-sm">
+              <span className="truncate" title={feedbackMsg}>
+                {feedbackMsg}
+              </span>
             </StatusPill>
           )}
         </div>
@@ -267,7 +292,7 @@ export function PresetManagerDialog() {
         {tab === "edit" && (
           <div className="grid grid-cols-[210px_1fr] gap-4 min-h-[340px]">
             {/* 左侧列表：新建预设与已有自定义预设 */}
-            <div className="border-r border-zinc-200/90 dark:border-zinc-800/80 pr-3 flex flex-col gap-2 max-h-[370px] overflow-y-auto no-scrollbar">
+            <div className="border-r border-zinc-200/90 dark:border-zinc-800/80 pr-3 flex flex-col gap-2 max-h-[min(370px,50vh)] overflow-y-auto no-scrollbar">
               <button
                 type="button"
                 onClick={() => selectPresetForEdit(null)}
@@ -444,7 +469,7 @@ export function PresetManagerDialog() {
         {tab === "io" && (
           <div className="grid grid-cols-[1.05fr_1fr] gap-4 min-h-[360px]">
             {/* 左侧：全部预设批量勾选列表 */}
-            <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/40 p-3 flex flex-col min-h-0 max-h-[390px]">
+            <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/40 p-3 flex flex-col min-h-0 max-h-[min(390px,52vh)]">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-zinc-200/90 dark:border-zinc-800/80">
                 <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                   全部预设列表 ({presets.length})
@@ -573,7 +598,7 @@ export function PresetManagerDialog() {
               {/* 导出卡片 */}
               <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/40 p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  <span className="min-w-0 truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                     导出 JSON 预设包{" "}
                     <span className="tabular-nums text-zinc-500 font-normal">
                       ({selectedExportIds.length > 0 ? `已选 ${selectedExportIds.length}` : "全部"})
@@ -583,20 +608,22 @@ export function PresetManagerDialog() {
                     data-testid="btn-export-presets-json"
                     size="xs"
                     tone="primary"
+                    className="shrink-0"
                     onClick={() => void handleGenerateExportJson()}
                   >
                     <Download className="w-3 h-3" />
-                    <span>导出 JSON 预设包</span>
+                    <span>生成 JSON</span>
                   </ActionButton>
                 </div>
 
                 <Textarea
                   mono
                   readOnly
+                  wrap="off"
                   value={exportedJson}
                   spellCheck={false}
-                  placeholder="点击右上角「导出 JSON 预设包」生成格式化配置代码..."
-                  className="h-28 p-2"
+                  placeholder="点击右上角「生成 JSON」输出格式化预设包代码..."
+                  className="h-28 p-2 whitespace-pre overflow-x-auto"
                 />
 
                 <div className="flex items-center justify-end gap-1.5">

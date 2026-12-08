@@ -292,7 +292,7 @@ export function InspectorPanel() {
                             step={0.01}
                             defaultValue={DEFAULT_FISHEYE_PARAMS.fisheye}
                             baselineValue={baselineParams.fisheye}
-                            hint="0 = 不变形，参考图推荐区间 1.2 ~ 2.0"
+                            hint="0 = 不变形，参考实体猫眼默认 1.50（常用 1.2 ~ 2.0）"
                             onChange={(v) => setParam("fisheye", v)}
                           />
                           <ParameterSlider
@@ -309,10 +309,11 @@ export function InspectorPanel() {
                             label="圆径大小 (CIRCLE_R)"
                             value={params.circleR}
                             min={0.65}
-                            max={1.15}
+                            max={1.65}
                             step={0.01}
                             defaultValue={DEFAULT_FISHEYE_PARAMS.circleR}
                             baselineValue={baselineParams.circleR}
+                            hint="0.98 = 独立小圆镜，1.38 = 满幅实体大猫眼（上下露弧形黑边）"
                             onChange={(v) => setParam("circleR", v)}
                           />
                           <ParameterSlider
@@ -388,6 +389,7 @@ export function InspectorPanel() {
                                   title={`${item.label}：${item.tagline}`}
                                   className={cn(
                                     "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors select-none",
+                                    item.value === "cateye" && "col-span-2",
                                     active
                                       ? "border-zinc-400 bg-zinc-100 text-zinc-950 shadow-sm dark:border-zinc-400/80 dark:bg-zinc-800/95 dark:text-zinc-50 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
                                       : "border-zinc-200/90 bg-zinc-50/80 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100/90 hover:text-zinc-900 dark:border-zinc-800/90 dark:bg-zinc-950/65 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/80 dark:hover:text-zinc-200"

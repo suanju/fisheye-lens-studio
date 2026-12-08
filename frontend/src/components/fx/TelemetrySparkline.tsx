@@ -10,6 +10,7 @@ export interface TelemetrySparklineProps {
   width?: number;
   height?: number;
   label?: string;
+  className?: string;
 }
 
 interface OscilloscopeTheme {
@@ -101,6 +102,7 @@ export function TelemetrySparkline({
   width = 84,
   height = 22,
   label,
+  className,
 }: TelemetrySparklineProps): React.JSX.Element {
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -142,7 +144,12 @@ export function TelemetrySparkline({
   ].join(" ");
 
   return (
-    <div className="inline-flex items-center gap-2 rounded-md border border-zinc-200/90 bg-zinc-100/80 dark:border-zinc-800/90 dark:bg-zinc-950/90 px-2 py-0.5 shadow-inner">
+    <div
+      className={cn(
+        "inline-flex items-center gap-2 rounded-md border border-zinc-200/90 bg-zinc-100/80 dark:border-zinc-800/90 dark:bg-zinc-950/90 px-2 py-0.5 shadow-inner",
+        className
+      )}
+    >
       <svg
         width={width}
         height={height}

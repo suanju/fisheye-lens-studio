@@ -8,7 +8,7 @@ export interface RimStyleGlyphProps {
 }
 
 /**
- * 迷你镜圈边缘特效徽标：以清晰精致的圆环 SVG 直观示意 8 种镜圈特效风格。
+ * 迷你镜圈边缘特效徽标：以清晰精致的圆环 SVG 直观示意 9 种镜圈特效风格。
  */
 export function RimStyleGlyph({ style, size = 18, className }: RimStyleGlyphProps) {
   const uid = useId().replace(/:/g, "");
@@ -22,6 +22,15 @@ export function RimStyleGlyph({ style, size = 18, className }: RimStyleGlyphProp
       className={className}
     >
       <defs>
+        <radialGradient id={`${uid}-cateye`} cx="50%" cy="50%" r="50%">
+          <stop offset="56%" stopColor="#18181b" />
+          <stop offset="68%" stopColor="#d99b52" />
+          <stop offset="76%" stopColor="#7089ab" />
+          <stop offset="85%" stopColor="#b99c83" />
+          <stop offset="94%" stopColor="#261b20" />
+          <stop offset="100%" stopColor="#120d10" />
+        </radialGradient>
+
         <radialGradient id={`${uid}-rainbow`} cx="50%" cy="50%" r="50%">
           <stop offset="56%" stopColor="#09090b" />
           <stop offset="67%" stopColor="#ef4444" />
@@ -61,6 +70,14 @@ export function RimStyleGlyph({ style, size = 18, className }: RimStyleGlyphProp
 
       {/* 深色镜片底圆 */}
       <circle cx={14} cy={14} r={11.5} fill="#09090b" />
+
+      {style === "cateye" && (
+        <>
+          <circle cx={14} cy={14} r={12.6} fill={`url(#${uid}-cateye)`} />
+          <circle cx={14} cy={14} r={7.9} fill="#141316" />
+          <circle cx={14} cy={14} r={9.6} fill="none" stroke="#8aa4c4" strokeWidth={0.65} strokeOpacity={0.75} />
+        </>
+      )}
 
       {style === "classic" && (
         <>

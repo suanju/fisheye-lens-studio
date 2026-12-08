@@ -7,8 +7,9 @@ import { PresetManagerDialog } from "@/components/studio/PresetManagerDialog";
 import { PreviewStage } from "@/components/studio/PreviewStage";
 import { ShaderExportDialog } from "@/components/studio/ShaderExportDialog";
 import { StatusBar } from "@/components/studio/StatusBar";
+import { VirtualCamPermissionDialog } from "@/components/studio/VirtualCamPermissionDialog";
 import { applyThemeToDocument, subscribeToSystemTheme } from "@/lib/theme";
-import { windowControls } from "@/lib/wailsBridge";
+import { globalFrameStreamer, windowControls } from "@/lib/wailsBridge";
 import { useStudioStore } from "@/store/useStudioStore";
 
 export default function App() {
@@ -22,6 +23,21 @@ export default function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 退出默认保存：监听页面卸载 / 隐藏事件（含 Alt+F4、任务栏关闭与系统注销），
+  // 立即通过同步 sendBeacon 将最新工作台配置落盘至 SQLite，并关闭回环 SharedWorker 帧通道释放句柄。
+  useEffect(() => {
+    const flushOnExit = () => {
+      useStudioStore.getState().flushPersistSettingsBeacon();
+      globalFrameStreamer.close();
+    };
+    window.addEventListener("beforeunload", flushOnExit);
+    window.addEventListener("pagehide", flushOnExit);
+    return () => {
+      window.removeEventListener("beforeunload", flushOnExit);
+      window.removeEventListener("pagehide", flushOnExit);
+    };
+  }, []);
 
   // 仅在首次挂载时同步根节点主题类与 Wails 无边框窗口底色；
   // 后续切换统一由 store 的 GPU View Transition 原子调度，避免根组件全树重渲染
@@ -89,6 +105,7 @@ export default function App() {
       <PresetManagerDialog />
       <ObsSettingsDialog />
       <ShaderExportDialog />
+      <VirtualCamPermissionDialog />
     </div>
   );
 }

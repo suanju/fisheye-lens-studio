@@ -56,7 +56,7 @@ export function ActionButton({
       whileTap={disabled ? undefined : { scale: 0.98 }}
       transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.6 }}
       className={cn(
-        "inline-flex items-center justify-center border font-medium transition-colors select-none",
+        "inline-flex items-center justify-center border font-medium transition-colors select-none whitespace-nowrap [&_svg]:shrink-0",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400",
         "disabled:opacity-45 disabled:pointer-events-none",
         TONE_CLASSES[tone],
@@ -291,7 +291,7 @@ export function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border tabular-nums",
+        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border tabular-nums whitespace-nowrap [&_svg]:shrink-0",
         palette,
         className
       )}
@@ -342,24 +342,28 @@ export function ModalDialog({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.97, y: 6 }}
                 transition={{ type: "spring", stiffness: 400, damping: 30, mass: 0.7 }}
-                className="rounded-xl border border-zinc-200/90 bg-white dark:border-zinc-800 dark:bg-zinc-950 p-5 shadow-2xl"
+                className="flex max-h-[90vh] flex-col overflow-hidden rounded-xl border border-zinc-200/90 bg-white dark:border-zinc-800 dark:bg-zinc-950 p-5 shadow-2xl"
               >
-                <div className="flex items-start justify-between border-b border-zinc-200/90 dark:border-zinc-800/80 pb-3 mb-4">
-                  <div>
+                <div className="flex shrink-0 items-start justify-between gap-4 border-b border-zinc-200/90 dark:border-zinc-800/80 pb-3 mb-4">
+                  <div className="min-w-0">
                     <DialogPrimitive.Title className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
                       {title}
                     </DialogPrimitive.Title>
                     {subtitle && (
-                      <DialogPrimitive.Description className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      <DialogPrimitive.Description className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
                         {subtitle}
                       </DialogPrimitive.Description>
                     )}
                   </div>
-                  <DialogPrimitive.Close className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 transition-colors">
+                  <DialogPrimitive.Close
+                    aria-label="关闭窗口"
+                    title="关闭 (Esc)"
+                    className="shrink-0 rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+                  >
                     <X className="w-4 h-4" />
                   </DialogPrimitive.Close>
                 </div>
-                {children}
+                <div className="min-h-0 flex-1 flex flex-col overflow-y-auto">{children}</div>
               </motion.div>
             </DialogPrimitive.Content>
           </DialogPrimitive.Portal>

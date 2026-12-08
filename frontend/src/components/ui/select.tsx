@@ -120,14 +120,19 @@ const SelectLabel = React.forwardRef<
 ));
 SelectLabel.displayName = SelectPrimitive.Label.displayName;
 
+interface SelectItemExtraProps {
+  badge?: string;
+  badgeTone?: "default" | "muted" | "warn";
+}
+
 const SelectItem = React.forwardRef<
   React.ComponentRef<typeof SelectPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item> & SelectItemExtraProps
+>(({ className, children, badge, badgeTone = "muted", ...props }, ref) => (
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-pointer select-none items-center rounded-md py-1.5 pl-2.5 pr-7 text-xs outline-none transition-colors",
+      "relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-md py-1.5 pl-2.5 pr-7 text-xs outline-none transition-colors",
       "text-zinc-700 focus:bg-zinc-100 focus:text-zinc-950 data-[state=checked]:bg-zinc-100 data-[state=checked]:text-zinc-950 data-[state=checked]:font-medium",
       "dark:text-zinc-300 dark:focus:bg-zinc-800/90 dark:focus:text-zinc-50 dark:data-[state=checked]:bg-zinc-800/75 dark:data-[state=checked]:text-zinc-50",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-45",
@@ -140,7 +145,23 @@ const SelectItem = React.forwardRef<
         <Check className="h-3.5 w-3.5 text-zinc-900 dark:text-zinc-100" />
       </SelectPrimitive.ItemIndicator>
     </span>
-    <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+    <span className="truncate">
+      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+    </span>
+    {badge && (
+      <span
+        className={cn(
+          "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-tight",
+          badgeTone === "default"
+            ? "border-zinc-800 bg-zinc-900 text-zinc-50 dark:border-zinc-300 dark:bg-zinc-100 dark:text-zinc-950"
+            : badgeTone === "warn"
+              ? "border-zinc-400/90 bg-zinc-200/80 text-zinc-900 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-200"
+              : "border-zinc-200/90 bg-zinc-100/90 text-zinc-600 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400"
+        )}
+      >
+        {badge}
+      </span>
+    )}
   </SelectPrimitive.Item>
 ));
 SelectItem.displayName = SelectPrimitive.Item.displayName;
@@ -169,6 +190,9 @@ export interface StudioSelectOption<T extends string | number> {
   value: T;
   label: string;
   disabled?: boolean;
+  badge?: string;
+  badgeTone?: "default" | "muted" | "warn";
+  title?: string;
 }
 
 export interface StudioSelectProps<T extends string | number> {
@@ -176,6 +200,7 @@ export interface StudioSelectProps<T extends string | number> {
   value: T;
   options: Array<StudioSelectOption<T>>;
   onChange: (val: T) => void;
+  onOpenChange?: (open: boolean) => void;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -194,6 +219,7 @@ export function StudioSelect<T extends string | number>({
   value,
   options,
   onChange,
+  onOpenChange,
   placeholder,
   disabled,
   className,
@@ -215,6 +241,7 @@ export function StudioSelect<T extends string | number>({
       <Select
         value={encodedValue}
         disabled={disabled}
+        onOpenChange={onOpenChange}
         onValueChange={(nextEncoded) => {
           const decoded = decodeOptionValue(nextEncoded);
           const match = options.find((opt) => String(opt.value) === decoded);
@@ -228,7 +255,14 @@ export function StudioSelect<T extends string | number>({
           {options.map((opt) => {
             const encoded = encodeOptionValue(String(opt.value));
             return (
-              <SelectItem key={encoded} value={encoded} disabled={opt.disabled}>
+              <SelectItem
+                key={encoded}
+                value={encoded}
+                disabled={opt.disabled}
+                badge={opt.badge}
+                badgeTone={opt.badgeTone}
+                title={opt.title}
+              >
                 {opt.label}
               </SelectItem>
             );

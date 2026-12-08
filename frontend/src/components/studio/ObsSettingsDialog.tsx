@@ -1,23 +1,35 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { AlertTriangle, CheckCircle2, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  Monitor,
+  Moon,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
+  Sun,
+} from "lucide-react";
 import { BrandLogo } from "@/components/studio/BrandLogo";
 import {
   ActionButton,
   Label,
   ModalDialog,
   NumberInput,
+  ParameterSlider,
   StatusPill,
   StudioSelect,
 } from "@/components/ui/studio-primitives";
 import { cn } from "@/lib/utils";
-import { backendApi } from "@/lib/wailsBridge";
 import { useStudioStore } from "@/store/useStudioStore";
 import type { ThemeMode, VirtualCamBackend } from "@/types/studio";
 
 const RESOLUTION_PRESETS = [
   { key: "1920x1080", label: "1920×1080 (16:9 横屏直播标准)", w: 1920, h: 1080 },
   { key: "1080x1920", label: "1080×1920 (9:16 抖音直播伴侣竖屏)", w: 1080, h: 1920 },
+  { key: "1440x2560", label: "1440×2560 (9:16 2K 竖屏超清)", w: 1440, h: 2560 },
   { key: "2560x1440", label: "2560×1440 (16:9 2K 超清)", w: 2560, h: 1440 },
   { key: "1280x720", label: "1280×720 (16:9 720p 低负载)", w: 1280, h: 720 },
 ];
@@ -39,19 +51,58 @@ export function ObsSettingsDialog() {
   const setVirtualCamBackend = useStudioStore((s) => s.setVirtualCamBackend);
   const setThemeMode = useStudioStore((s) => s.setThemeMode);
   const bootstrap = useStudioStore((s) => s.bootstrap);
+  const refreshVideoDevices = useStudioStore((s) => s.refreshVideoDevices);
+  const requestDriverPermission = useStudioStore((s) => s.requestDriverPermission);
   const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
 
   const [section, setSection] = useState<"video" | "codec" | "vcam" | "appearance">("video");
+  const [probingDrivers, setProbingDrivers] = useState(false);
+  const [registeringBackend, setRegisteringBackend] = useState<VirtualCamBackend | null>(null);
+
+  // 打开设置弹窗或停留在虚拟摄像头面板时，实时巡检驱动注册与外部共享内存占用状态
+  useEffect(() => {
+    if (!open) return;
+    void refreshVideoDevices();
+    if (section !== "vcam") return;
+    const id = window.setInterval(() => {
+      void refreshVideoDevices();
+    }, 3500);
+    return () => window.clearInterval(id);
+  }, [open, refreshVideoDevices, section]);
+
+  const handleRefreshDrivers = async () => {
+    setProbingDrivers(true);
+    try {
+      await refreshVideoDevices();
+      setStatusBanner("已刷新虚拟摄像头驱动与系统视频设备探测状态");
+    } finally {
+      window.setTimeout(() => setProbingDrivers(false), 320);
+    }
+  };
 
   const currentResKey = `${videoConfig.canvasWidth}x${videoConfig.canvasHeight}`;
 
-  const handleRegisterDll = async (dllPath: string) => {
+  const handleRegisterDriver = async (backend: VirtualCamBackend, dllPath: string) => {
+    if (registeringBackend) return;
+    setRegisteringBackend(backend);
+    setStatusBanner("正在申请 Windows 管理员权限以完成系统级驱动注册，请在 UAC 弹窗中确认...");
     try {
-      await backendApi.registerDriver(dllPath);
+      const updated = await requestDriverPermission(backend, dllPath);
+      await refreshVideoDevices();
       await bootstrap();
-      setStatusBanner("虚拟摄像头 DirectShow 驱动注册成功");
+      setStatusBanner(
+        `「${updated.displayName || "虚拟摄像头"}」已完成系统级 (HKLM) 授权注册，所有直播软件均可识别`
+      );
     } catch (err) {
-      setStatusBanner(`注册驱动失败: ${String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      const clean = msg.replace(/^Error:\s*/i, "").trim();
+      setStatusBanner(
+        /取消|cancel/i.test(clean)
+          ? "已取消 Windows 管理员权限授权"
+          : `系统级驱动注册失败: ${clean}`
+      );
+    } finally {
+      setRegisteringBackend(null);
     }
   };
 
@@ -106,7 +157,7 @@ export function ObsSettingsDialog() {
         </nav>
 
         {/* 右侧配置内容区 */}
-        <div className="space-y-4 overflow-y-auto max-h-[430px] pr-1">
+        <div className="space-y-4 overflow-y-auto max-h-[min(430px,56vh)] pr-1">
           {section === "video" && (
             <div className="space-y-3.5">
               <StudioSelect
@@ -167,6 +218,27 @@ export function ObsSettingsDialog() {
                   onChange={(colorRange) => void setVideoConfig({ colorRange })}
                 />
               </div>
+
+              <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/50 p-3 space-y-2">
+                <ParameterSlider
+                  label="画质清晰度锐化 (GPU AMD CAS 无白边增强)"
+                  value={Math.round(
+                    (typeof videoConfig.sharpness === "number" && Number.isFinite(videoConfig.sharpness)
+                      ? videoConfig.sharpness
+                      : 0.45) * 100
+                  )}
+                  min={0}
+                  max={100}
+                  step={5}
+                  defaultValue={45}
+                  decimals={0}
+                  unit="%"
+                  onChange={(pct) => void setVideoConfig({ sharpness: Number((pct / 100).toFixed(2)) })}
+                />
+                <p className="text-[10.5px] text-zinc-500 leading-relaxed">
+                  鱼眼镜头中心存在约 2.4× 光学放大，开启 4K 超采样采集 + 35%–55% GPU CAS 锐化可显著抵消放大柔化与 NV12 4:2:0 色度损失；如直播伴侣此前以横屏缓存了 OBS Virtual Camera，建议先启动本软件推流再在直播伴侣中重新添加摄像头源以锁死原生 1080×1920。
+                </p>
+              </div>
             </div>
           )}
 
@@ -177,17 +249,37 @@ export function ObsSettingsDialog() {
                 <div className="grid grid-cols-2 gap-3">
                   <StudioSelect
                     label="首选采集分辨率"
-                    value={`${captureConfig.preferredWidth}x${captureConfig.preferredHeight}`}
+                    value={
+                      captureConfig.preferredWidth > 0 && captureConfig.preferredHeight > 0
+                        ? `${captureConfig.preferredWidth}x${captureConfig.preferredHeight}`
+                        : "0x0"
+                    }
                     options={[
-                      { value: "1920x1080", label: "1920×1080" },
-                      { value: "1280x720", label: "1280×720" },
-                      { value: "3840x2160", label: "3840×2160 (4K 采集卡)" },
+                      { value: "0x0", label: "自适应超采样高清 (推荐 · 优先 4K/1080p 原生竖屏)" },
+                      { value: "2160x3840", label: "2160×3840 (9:16 4K 竖屏超采样)" },
+                      { value: "1080x1920", label: "1080×1920 (9:16 竖屏高清)" },
+                      { value: "3840x2160", label: "3840×2160 (16:9 4K 采集卡)" },
+                      { value: "1920x1080", label: "1920×1080 (16:9 横屏高清)" },
+                      { value: "1280x720", label: "1280×720 (720p 低负载)" },
                     ]}
                     onChange={(v) => {
                       const [w, h] = v.split("x").map(Number);
-                      setCaptureConfig({ preferredWidth: w, preferredHeight: h });
+                      setCaptureConfig({ preferredWidth: w || 0, preferredHeight: h || 0 });
                     }}
                   />
+                  <StudioSelect
+                    label="首选采集帧率 (FPS)"
+                    value={captureConfig.preferredFps || 0}
+                    options={[
+                      { value: 0, label: "自适应跟随输出帧率 (推荐)" },
+                      { value: 60, label: "60 FPS (高帧丝滑)" },
+                      { value: 30, label: "30 FPS (标准稳定)" },
+                      { value: 25, label: "25 FPS (PAL)" },
+                    ]}
+                    onChange={(preferredFps) => setCaptureConfig({ preferredFps })}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
                   <StudioSelect
                     label="采集封装解码格式"
                     value={captureConfig.inputFormat}
@@ -200,18 +292,21 @@ export function ObsSettingsDialog() {
                     ]}
                     onChange={(inputFormat) => setCaptureConfig({ inputFormat })}
                   />
+                  <StudioSelect
+                    label="硬件解码加速器 (HWAccel)"
+                    value={captureConfig.hardwareDecode}
+                    options={[
+                      { value: "d3d11va", label: "Direct3D 11 (D3D11VA · Windows 首选)" },
+                      { value: "nvdec", label: "NVIDIA NVDEC / CUDA" },
+                      { value: "qsv", label: "Intel QuickSync" },
+                      { value: "software", label: "CPU 软解回退" },
+                    ]}
+                    onChange={(hardwareDecode) => setCaptureConfig({ hardwareDecode })}
+                  />
                 </div>
-                <StudioSelect
-                  label="硬件解码加速器 (HWAccel)"
-                  value={captureConfig.hardwareDecode}
-                  options={[
-                    { value: "d3d11va", label: "Direct3D 11 (D3D11VA · Windows 首选)" },
-                    { value: "nvdec", label: "NVIDIA NVDEC / CUDA" },
-                    { value: "qsv", label: "Intel QuickSync" },
-                    { value: "software", label: "CPU 软解回退" },
-                  ]}
-                  onChange={(hardwareDecode) => setCaptureConfig({ hardwareDecode })}
-                />
+                <p className="text-[10.5px] text-zinc-500 leading-relaxed">
+                  提示：抖音 9:16 竖屏直播建议保持「自适应超采样高清」（支持 4K 的摄像头如 Insta360 将自动以 2176×3840 超采样采集，为鱼眼中心放大提供 4 倍像素储备，彻底消除放大发糊）。
+                </p>
               </div>
 
               <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/50 p-3 space-y-3">
@@ -282,68 +377,278 @@ export function ObsSettingsDialog() {
 
           {section === "vcam" && (
             <div className="space-y-3.5">
-              <StudioSelect
-                label="当前使用的虚拟摄像头共享内存后端"
-                value={virtualCamBackend}
-                options={[
-                  {
-                    value: "obs-sharedmem" as VirtualCamBackend,
-                    label: "OBS Virtual Camera (OBSVirtualCamVideo · NV12 免驱首选)",
-                  },
-                  {
-                    value: "unity-capture" as VirtualCamBackend,
-                    label: "Unity Video Capture (支持 RGBA 透明圆镜叠加 & 多开)",
-                  },
-                ]}
-                onChange={(b) => setVirtualCamBackend(b)}
-              />
-
-              <div className="space-y-2.5">
-                {(capabilities?.virtualCamDrivers || []).map((drv) => (
-                  <div
-                    key={drv.backend}
-                    className="rounded-lg border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/60 p-3 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{drv.displayName}</div>
-                      <StatusPill tone={drv.registered ? "live" : "warn"}>
-                        {drv.registered ? (
-                          <>
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>系统已注册</span>
-                          </>
-                        ) : (
-                          <>
-                            <AlertTriangle className="w-3 h-3" />
-                            <span>未注册</span>
-                          </>
-                        )}
-                      </StatusPill>
-                    </div>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">{drv.notes}</p>
-                    {drv.dllPath && (
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <code className="text-[10px] text-zinc-500 truncate">{drv.dllPath}</code>
-                        {!drv.registered && (
-                          <ActionButton
-                            size="xs"
-                            tone="primary"
-                            onClick={() => void handleRegisterDll(drv.dllPath)}
-                          >
-                            <ShieldCheck className="w-3 h-3" />
-                            <span>一键注册驱动</span>
-                          </ActionButton>
-                        )}
-                      </div>
+              <div className="flex items-end justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  <StudioSelect
+                    label="当前使用的虚拟摄像头共享内存后端"
+                    value={virtualCamBackend}
+                    options={[
+                      {
+                        value: "fisheye-vcam" as VirtualCamBackend,
+                        label: "Fisheye Lens Camera (应用专属虚拟摄像头 · 独立零冲突 · 推荐首选)",
+                      },
+                      {
+                        value: "obs-sharedmem" as VirtualCamBackend,
+                        label: "OBS Virtual Camera (兼容备用 · 与 OBS 共享通道)",
+                      },
+                      {
+                        value: "unity-capture" as VirtualCamBackend,
+                        label: "Unity Video Capture (兼容备用 · RGBA 多开)",
+                      },
+                    ]}
+                    onChange={(b) => setVirtualCamBackend(b)}
+                  />
+                </div>
+                <ActionButton
+                  size="sm"
+                  tone="neutral"
+                  onClick={() => void handleRefreshDrivers()}
+                  title="立即重新检测虚拟摄像头驱动注册状态、外部占用与系统视频源"
+                  className="shrink-0"
+                >
+                  <RefreshCw
+                    className={cn(
+                      "w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400",
+                      probingDrivers && "animate-spin text-zinc-900 dark:text-zinc-100"
                     )}
-                  </div>
-                ))}
+                  />
+                  <span>刷新探测</span>
+                </ActionButton>
               </div>
 
+              {virtualCamBackend !== "fisheye-vcam" && (
+                <div className="rounded-lg border border-zinc-300/90 bg-zinc-100/80 dark:border-zinc-700/80 dark:bg-zinc-900/90 px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      当前为兼容备用后端 · 建议优先推送 Fisheye Lens Camera
+                    </div>
+                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      开启虚拟摄像头推流时将优先引导使用应用专属「Fisheye Lens Camera」以避免与 OBS 冲突。
+                    </p>
+                  </div>
+                  <ActionButton
+                    data-testid="btn-switch-primary-vcam"
+                    size="xs"
+                    tone="primary"
+                    onClick={() => setVirtualCamBackend("fisheye-vcam")}
+                    className="shrink-0"
+                  >
+                    <Star className="w-3 h-3 shrink-0" />
+                    <span>切回首要目标</span>
+                  </ActionButton>
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                {(capabilities?.virtualCamDrivers || []).map((drv) => {
+                  const isSelected = virtualCamBackend === drv.backend;
+                  const isPrimary = Boolean(drv.recommended || drv.backend === "fisheye-vcam");
+                  const scope =
+                    drv.registrationScope ||
+                    (drv.systemRegistered ? "system" : drv.registered ? "user" : "none");
+                  const isRegistering = registeringBackend === drv.backend;
+                  const showRegisterBtn =
+                    Boolean(drv.dllPath) && (!drv.systemRegistered || drv.backend === "fisheye-vcam");
+                  const showSelectBtn =
+                    !isSelected && (drv.registered || drv.backend === "fisheye-vcam");
+
+                  const scopeLabel =
+                    scope === "system"
+                      ? "权限范围：HKLM 系统级（管理员模式直播伴侣可见）"
+                      : scope === "user"
+                        ? "权限范围：HKCU 当前用户（管理员应用不可见）"
+                        : "权限范围：尚未写入 Windows DirectShow 注册表";
+
+                  const registerBtnLabel = !drv.registered
+                    ? "申请管理员注册"
+                    : !drv.systemRegistered
+                      ? "申请系统级权限"
+                      : "修复系统级注册";
+
+                  return (
+                    <div
+                      key={drv.backend}
+                      data-testid={`driver-card-${drv.backend}`}
+                      className={cn(
+                        "rounded-lg border p-3.5 space-y-2.5 transition-colors",
+                        isSelected
+                          ? "border-zinc-400/90 bg-white shadow-sm dark:border-zinc-600/90 dark:bg-zinc-900/95"
+                          : "border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/55"
+                      )}
+                    >
+                      {/* 第 1 层：驱动名称、首要标识与准确作用域徽章 */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {drv.displayName}
+                          </span>
+                          {isPrimary && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950 shrink-0 whitespace-nowrap">
+                              首要推荐
+                            </span>
+                          )}
+                          {isSelected && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 shrink-0 whitespace-nowrap">
+                              当前推流目标
+                            </span>
+                          )}
+                        </div>
+                        <StatusPill
+                          tone={
+                            drv.occupiedExternally
+                              ? "warn"
+                              : scope === "system"
+                                ? "live"
+                                : "warn"
+                          }
+                          className="shrink-0 whitespace-nowrap"
+                        >
+                          {drv.occupiedExternally ? (
+                            <>
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>被外部进程占用</span>
+                            </>
+                          ) : scope === "system" ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>系统级已授权 · 就绪</span>
+                            </>
+                          ) : scope === "user" ? (
+                            <>
+                              <ShieldAlert className="w-3 h-3 shrink-0" />
+                              <span>仅用户级 · 建议提权</span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>未注册</span>
+                            </>
+                          )}
+                        </StatusPill>
+                      </div>
+
+                      {/* 第 2 层：功能与状态说明 */}
+                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                        {drv.notes}
+                      </p>
+
+                      {/* 第 3 层：独立整行 DLL 路径栏，彻底避免与右侧操作按钮相互挤压 */}
+                      {drv.dllPath && (
+                        <div
+                          title={drv.dllPath}
+                          className="rounded-md border border-zinc-200/80 bg-zinc-100/75 dark:border-zinc-800/90 dark:bg-zinc-950/75 px-2.5 py-1.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate"
+                        >
+                          {drv.dllPath}
+                        </div>
+                      )}
+
+                      {/* 第 4 层：权限范围与单行不折行操作按钮栏 */}
+                      {(drv.dllPath || showSelectBtn) && (
+                        <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200/70 dark:border-zinc-800/70">
+                          <span className="text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate min-w-0">
+                            {scopeLabel}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {showSelectBtn && (
+                              <ActionButton
+                                size="xs"
+                                tone="ghost"
+                                onClick={() => setVirtualCamBackend(drv.backend)}
+                                className="shrink-0"
+                              >
+                                <span>{isPrimary ? "设为首要目标" : "切换此后端"}</span>
+                              </ActionButton>
+                            )}
+                            {showRegisterBtn && (
+                              <ActionButton
+                                data-testid={`btn-register-driver-${drv.backend}`}
+                                size="xs"
+                                tone={drv.systemRegistered ? "neutral" : "primary"}
+                                disabled={registeringBackend !== null}
+                                onClick={() => void handleRegisterDriver(drv.backend, drv.dllPath)}
+                                title={
+                                  drv.systemRegistered
+                                    ? "重新通过管理员权限写入 HKLM 系统级注册表以修复驱动关联"
+                                    : "通过 Windows 管理员 UAC 授权写入 HKLM 系统级注册表，使管理员模式直播伴侣稳定识别"
+                                }
+                                className="shrink-0"
+                              >
+                                {isRegistering ? (
+                                  <>
+                                    <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+                                    <span>等待 UAC 授权...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ShieldCheck className="w-3 h-3 shrink-0" />
+                                    <span>{registerBtnLabel}</span>
+                                  </>
+                                )}
+                              </ActionButton>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {(capabilities?.directShowDevices || []).length > 0 && (
+                <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/85 dark:border-zinc-800 dark:bg-zinc-900/50 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      系统已探测视频设备（实时自动刷新）
+                    </span>
+                    <span className="text-[11px] text-zinc-500 tabular-nums">
+                      共 {capabilities?.directShowDevices.length || 0} 项
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(capabilities?.directShowDevices || []).map((dev) => {
+                      const kindLabel =
+                        dev.deviceKind === "physical"
+                          ? "物理硬件"
+                          : dev.deviceKind === "companion-virtual"
+                            ? "伴生虚拟"
+                            : dev.deviceKind === "self-output"
+                              ? "本机输出"
+                              : dev.deviceKind === "privacy-placeholder"
+                                ? "隐私占位"
+                                : "第三方虚拟";
+                      return (
+                        <div
+                          key={`${dev.name}-${dev.clsid || dev.alternativeName}`}
+                          className="flex items-center justify-between gap-2 text-[11px] py-1 border-t first:border-t-0 border-zinc-200/70 dark:border-zinc-800/70"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                              {dev.name}
+                            </div>
+                            {(dev.driverPath || dev.alternativeName) && (
+                              <div className="text-[10px] text-zinc-500 font-mono truncate">
+                                {dev.driverPath || dev.alternativeName}
+                              </div>
+                            )}
+                          </div>
+                          <StatusPill
+                            tone={dev.deviceKind === "physical" ? "live" : dev.deviceKind === "self-output" ? "warn" : "idle"}
+                            className="shrink-0"
+                          >
+                            {kindLabel}
+                          </StatusPill>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/90 dark:border-zinc-800 dark:bg-zinc-900/75 p-3 text-xs text-zinc-600 dark:text-zinc-300 space-y-1">
-                <div className="font-semibold text-zinc-900 dark:text-zinc-100">抖音直播伴侣接入步骤：</div>
-                <div>1. 在本软件底部点击「启动虚拟摄像头」（请确保 OBS 本身的虚拟摄像头处于关闭状态）。</div>
-                <div>2. 打开直播伴侣 → 添加素材 → 摄像头 → 选择「OBS Virtual Camera」即可实时出画。</div>
+                <div className="font-semibold text-zinc-900 dark:text-zinc-100">抖音直播伴侣 / OBS / 会议软件接入步骤：</div>
+                <div>1. 本软件优先推送至内置专属虚拟摄像头「Fisheye Lens Camera」（与 OBS 互不冲突、支持横竖屏热切换与透明通道）。</div>
+                <div>2. 点击底部「启动虚拟摄像头」时，若尚未获得系统级权限，软件将自动弹出权限申请引导完成 Windows 管理员 (HKLM) 注册并接续推流。</div>
+                <div>3. 授权推流后，在抖音直播伴侣 → 添加素材 → 摄像头 → 选择「Fisheye Lens Camera」即可实时高清出画（如直播伴侣此前已打开，重启一次即可刷新列表）。</div>
               </div>
             </div>
           )}
@@ -351,8 +656,8 @@ export function ObsSettingsDialog() {
           {section === "appearance" && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       工作台界面外观主题
                     </div>
@@ -397,7 +702,7 @@ export function ObsSettingsDialog() {
                         data-testid={`btn-theme-mode-${item.mode}`}
                         onClick={() => setThemeMode(item.mode)}
                         className={cn(
-                          "group text-left rounded-xl border p-2.5 transition-all space-y-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400",
+                          "group flex flex-col justify-start text-left rounded-xl border p-2.5 transition-all space-y-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400",
                           active
                             ? "border-zinc-900 bg-zinc-100/80 ring-1 ring-zinc-900/15 dark:border-zinc-300 dark:bg-zinc-900 dark:ring-zinc-300/20"
                             : "border-zinc-200/90 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
@@ -502,8 +807,11 @@ export function ObsSettingsDialog() {
         </div>
       </div>
 
-      <div className="flex justify-end pt-4 mt-4 border-t border-zinc-200/90 dark:border-zinc-800/80">
-        <ActionButton tone="primary" onClick={() => setOpen(false)}>
+      <div className="flex items-center justify-between gap-3 pt-4 mt-4 border-t border-zinc-200/90 dark:border-zinc-800/80">
+        <span className="min-w-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+          所有参数与音视频配置均已接入本地 SQLite 自动持久化，退出时默认保存。
+        </span>
+        <ActionButton tone="primary" className="shrink-0" onClick={() => setOpen(false)}>
           完成配置
         </ActionButton>
       </div>

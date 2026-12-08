@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -19,6 +19,7 @@ import {
   Label,
   StudioSelect,
 } from "@/components/ui/studio-primitives";
+import { copyTextToClipboard } from "@/lib/fileExport";
 import type { ParamDiffItem } from "@/lib/paramMeta";
 import {
   PRESET_CATEGORY_LABELS,
@@ -99,6 +100,15 @@ export function InspectorPresetSettingsView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   // 当切换激活预设或参数更新时，同步表单字段
   useEffect(() => {
@@ -125,7 +135,11 @@ export function InspectorPresetSettingsView({
     });
     if (updated) {
       setSavedToast(true);
-      window.setTimeout(() => setSavedToast(false), 1800);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        setSavedToast(false);
+        savedTimerRef.current = null;
+      }, 1800);
     }
   };
 
@@ -146,11 +160,15 @@ export function InspectorPresetSettingsView({
         },
       ],
     };
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+    const ok = await copyTextToClipboard(JSON.stringify(payload, null, 2));
+    if (ok) {
       setCopiedJson(true);
-      window.setTimeout(() => setCopiedJson(false), 1600);
-    } catch {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedJson(false);
+        copiedTimerRef.current = null;
+      }, 1600);
+    } else {
       // 无剪贴板权限时打开完整管理弹窗的导入导出页签兜底
       onOpenPresetManager("io");
     }
@@ -380,7 +398,7 @@ export function InspectorPresetSettingsView({
 
           {!isDirty ? (
             <div className="rounded-lg border border-dashed border-zinc-200/90 py-3 px-2.5 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-              当前全部 31 项光学与色彩参数与「{activePreset?.name || "默认小圆镜"}」完全一致
+              当前全部 31 项光学与色彩参数与「{activePreset?.name || "抖音外置大猫眼鱼眼"}」完全一致
             </div>
           ) : (
             <div className="space-y-2">

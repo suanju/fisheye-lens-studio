@@ -45,6 +45,7 @@ export function HeaderBar() {
   const setSettingsOpen = useStudioStore((s) => s.setSettingsOpen);
   const openShaderExporter = useStudioStore((s) => s.openShaderExporter);
   const toggleTheme = useStudioStore((s) => s.toggleTheme);
+  const flushPersistSettings = useStudioStore((s) => s.flushPersistSettings);
 
   const [isMaximised, setIsMaximised] = useState(false);
 
@@ -114,7 +115,7 @@ export function HeaderBar() {
           <h1 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight whitespace-nowrap">
             Fisheye Lens Studio
           </h1>
-          <StatusPill tone="idle" className="shrink-0 font-mono text-[10.5px]">
+          <StatusPill tone="idle" className="hidden xl:inline-flex shrink-0 font-mono text-[10.5px]">
             {videoConfig.canvasWidth}×{videoConfig.canvasHeight} · {videoConfig.fps}FPS ·{" "}
             {videoConfig.pixelFormat.toUpperCase()}
           </StatusPill>
@@ -165,11 +166,11 @@ export function HeaderBar() {
               ? `当前预设：${activePreset.name}${isDirty ? "（实时参数已修改，可保存或重置）" : ""}`
               : "当前光学参数状态"
           }
-          className="hidden lg:inline-flex items-center gap-2 h-7 px-2.5 rounded-md border border-zinc-200/90 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/75 text-xs max-w-[220px]"
+          className="hidden min-[1360px]:inline-flex items-center gap-2 h-7 px-2.5 rounded-md border border-zinc-200/90 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/75 text-xs max-w-[180px] 2xl:max-w-[220px]"
         >
           <span className="text-zinc-400 dark:text-zinc-500 shrink-0">预设</span>
           <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
-            {activePreset?.name || "默认标准小圆镜"}
+            {activePreset?.name || "抖音外置大猫眼鱼眼"}
           </span>
           {isDirty && (
             <span className="inline-flex items-center gap-1 shrink-0 text-[10px] font-medium text-zinc-700 bg-zinc-200/80 border border-zinc-300 dark:text-zinc-200 dark:bg-zinc-800 dark:border-zinc-600/80 px-1.5 py-0.5 rounded-full leading-none">
@@ -193,13 +194,15 @@ export function HeaderBar() {
         >
           <FolderKanban className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
           <span>预设库管理</span>
-          {isDirty && <span className="lg:hidden h-1.5 w-1.5 rounded-full bg-zinc-700 dark:bg-zinc-200" />}
+          {isDirty && (
+            <span className="min-[1360px]:hidden h-1.5 w-1.5 rounded-full bg-zinc-700 dark:bg-zinc-200" />
+          )}
         </ActionButton>
       </div>
 
       {/* 右侧区域：参数重置、导出着色器、主题切换、音视频设置及无边框窗口系统控制键 */}
       <div className="window-no-drag flex items-center gap-1.5 shrink-0">
-        <ActionButton size="xs" tone="ghost" onClick={resetParams} title="恢复参考原版默认参数">
+        <ActionButton size="xs" tone="ghost" onClick={resetParams} title="恢复默认实体猫眼鱼眼参数">
           <RotateCcw className="w-3.5 h-3.5" />
           <span>重置</span>
         </ActionButton>
@@ -209,6 +212,7 @@ export function HeaderBar() {
           size="xs"
           tone="neutral"
           onClick={() => void openShaderExporter()}
+          title="查看、复制或下载兼容 OBS obs-shaderfilter 插件的 .shader 滤镜代码"
         >
           <Code2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
           <span>导出 .shader</span>
@@ -269,8 +273,12 @@ export function HeaderBar() {
           <button
             type="button"
             data-testid="btn-window-close"
-            onClick={() => void windowControls.close()}
-            title="关闭"
+            onClick={() => {
+              void flushPersistSettings().finally(() => {
+                void windowControls.close();
+              });
+            }}
+            title="保存设置并关闭"
             aria-label="关闭窗口"
             className="h-8 w-8 inline-flex items-center justify-center rounded-md text-zinc-500 hover:bg-red-500 hover:text-white dark:text-zinc-400 dark:hover:bg-red-900/75 dark:hover:text-red-100 transition-colors"
           >
