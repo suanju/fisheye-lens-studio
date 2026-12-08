@@ -7,12 +7,12 @@
     <title>Fisheye Lens Studio · 小圆镜鱼眼虚拟摄像头工作台</title>
     <meta
       name="description"
-      content="基于 Wails v3 + WebGL2 + Win32 共享内存构建的 Windows 小圆镜鱼眼虚拟摄像头工作台，支持 8 种实时光学镜框、抖音/B站/快手直播伴侣零配置直出与在线 WebGL2 体验。"
+      content="基于 Wails v3 + WebGL2 + Win32 共享内存构建的 Windows 小圆镜鱼眼虚拟摄像头工作台，内置专属 Fisheye Lens Camera 驱动、9 种实时光学镜框、SQLite 持久化与抖音/B站/快手直播伴侣开箱直出。"
     />
     <meta property="og:title" content="Fisheye Lens Studio · 小圆镜鱼眼虚拟摄像头工作台" />
     <meta
       property="og:description"
-      content="实时圆形鱼眼合成器与 Windows DirectShow 虚拟摄像头工作台，支持 OBS Virtual Camera / UnityCapture、硬件加速录制与 .shader 导出。"
+      content="实时圆形鱼眼合成器与 Windows DirectShow 虚拟摄像头工作台，内置 Fisheye Lens Camera 专属驱动，兼容 OBS Virtual Camera / UnityCapture、硬件加速录制与 .shader 导出。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://suanju.github.io/fisheye-lens-studio/" />
@@ -643,7 +643,7 @@
       /* Rim Styles Grid */
       .rim-grid {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 14px;
       }
 
@@ -991,7 +991,7 @@
         <a class="brand" href="#">
           <img src="./favicon.svg" alt="Fisheye Lens Studio Logo" width="28" height="28" />
           <span>Fisheye Lens Studio</span>
-          <span class="brand-badge mono tabular-nums" id="nav-version">v0.1.0</span>
+          <span class="brand-badge mono tabular-nums" id="nav-version">v0.2.0</span>
         </a>
 
         <nav class="nav-links" aria-label="主导航">
@@ -1043,8 +1043,8 @@
               </div>
               <h1>小圆镜鱼眼<br />虚拟摄像头导播台</h1>
               <p class="hero-desc">
-                专为直播与创意视频打造的 Windows 实时圆形鱼眼合成工作台。无需繁琐配置 OBS 双层滤镜，一键通过 Win32 共享内存直出
-                <strong>OBS Virtual Camera</strong> / <strong>UnityCapture</strong>，在抖音直播伴侣、B站直播姬与腾讯会议中即开即用。
+                专为直播与创意视频打造的 Windows 实时圆形鱼眼合成工作台。内置专属
+                <strong>Fisheye Lens Camera</strong> DirectShow 虚拟摄像头驱动（同时兼容 OBS Virtual Camera / UnityCapture），无需安装 OBS 即可在抖音直播伴侣、B站直播姬与腾讯会议中即开即用。
               </p>
               <div class="hero-cta">
                 <a
@@ -1069,7 +1069,7 @@
               <div class="hero-meta tabular-nums">
                 <span>Windows 10 / 11 (x64)</span>
                 <span>·</span>
-                <span id="hero-release-meta">最新版本 v0.1.0 · MIT 开源</span>
+                <span id="hero-release-meta">最新版本 v0.2.0 · MIT 开源</span>
                 <span>·</span>
                 <span>最小化不掉帧</span>
               </div>
@@ -1137,7 +1137,7 @@
                 </div>
 
                 <div class="demo-launch-strip">
-                  <span>在浏览器中直接体验摄像头输入、图片拖拽、完整 8 种镜框与 .shader 导出</span>
+                  <span>在浏览器中直接体验摄像头输入、图片拖拽、完整 9 种镜框与 .shader 导出</span>
                   <a href="./demo/">进入完整工作台 →</a>
                 </div>
               </div>
@@ -1155,12 +1155,12 @@
               <div class="metric-label">GPU 打包 NV12 + 回环原始二进制帧通道</div>
             </div>
             <div class="metric-cell">
-              <div class="metric-value">8 种镜框</div>
-              <div class="metric-label">经典黑边、棱镜彩虹、铸铁井盖、战术目镜等</div>
+              <div class="metric-value">9 种镜框</div>
+              <div class="metric-label">新增实体猫眼、经典黑边、棱镜彩虹、战术目镜等</div>
             </div>
             <div class="metric-cell">
-              <div class="metric-value">2 套驱动</div>
-              <div class="metric-label">纯 Go 对接 OBS VirtualCam 与 UnityCapture</div>
+              <div class="metric-value">专属驱动</div>
+              <div class="metric-label">内置 Fisheye Lens Camera，兼容 OBS / UnityCapture</div>
             </div>
           </div>
         </div>
@@ -1204,11 +1204,11 @@
               <div class="card-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 10l5-3v10l-5-3z"/><rect x="2" y="6" width="13" height="12" rx="2"/></svg>
               </div>
-              <h3>双后端 DirectShow 虚拟摄像头</h3>
+              <h3>专属 DirectShow 虚拟摄像头驱动</h3>
               <p>
-                纯 Go 实现 Win32 命名共享内存驱动：默认复用本机 OBS Virtual Camera（NV12 三槽环形队列），并支持 UnityCapture RGBA 透明通道输出。
+                内置自研独立 Fisheye Lens Camera 虚拟摄像头（版本化三槽环形共享内存，零冲突支持 NV12 / RGBA 透明与横竖屏热切换），同时保留 OBS VirtualCam 与 UnityCapture 兼容通道。
               </p>
-              <span class="code-pill mono">OBSVirtualCamVideo · UnityCapture</span>
+              <span class="code-pill mono">Fisheye Lens Camera · OBS · Unity</span>
             </article>
 
             <article class="card">
@@ -1247,18 +1247,29 @@
         </div>
       </section>
 
-      <!-- 8 Rim Styles -->
+      <!-- 9 Rim Styles -->
       <section id="rims">
         <div class="container">
           <div class="section-head">
             <div class="section-kicker mono">OPTICAL RIM STYLES</div>
-            <h2>8 种实时可编程光学镜框</h2>
+            <h2>9 种实时可编程光学镜框</h2>
             <p class="section-sub">
               所有镜框均由片元着色器实时生成，支持独立调节强度、宽度、色相分布与动态流动速率，并同步导出至 HLSL 着色器。
             </p>
           </div>
 
           <div class="rim-grid">
+            <div class="rim-card">
+              <div class="rim-card-head">
+                <div class="rim-swatch" style="background: conic-gradient(#f59e0b, #38bdf8, #27272a, #fbbf24, #09090b, #f59e0b); box-shadow: inset 0 0 0 2px #78716c;"></div>
+                <div>
+                  <div class="rim-title">实体猫眼</div>
+                  <div class="rim-en mono">cateye · 默认推荐</div>
+                </div>
+              </div>
+              <p>1:1 复刻外置广角鱼眼镜筒：暖琥珀→冰蓝光学色散、玻璃斜边内反光与柔焦暗调压边。</p>
+            </div>
+
             <div class="rim-card">
               <div class="rim-card-head">
                 <div class="rim-swatch" style="background: conic-gradient(#27272a, #09090b, #3f3f46, #09090b); box-shadow: inset 0 0 0 2px #52525b;"></div>
@@ -1357,7 +1368,7 @@
             <div class="section-kicker mono">QUICK START</div>
             <h2>4 步接入抖音直播伴侣与主流平台</h2>
             <p class="section-sub">
-              若电脑已安装 OBS Studio（≥ 26.0），系统已自带 OBS Virtual Camera 驱动，无需额外安装任何插件即可直接开播。
+              内置专属 <strong>Fisheye Lens Camera</strong> 虚拟摄像头驱动，无需预先安装 OBS Studio 即可一键授权并直接开播。
             </p>
           </div>
 
@@ -1380,7 +1391,7 @@
             <div class="step-card">
               <div class="step-num mono">04</div>
               <h3>直播软件选用画面</h3>
-              <p>在抖音直播伴侣 / B站直播姬中添加「摄像头」素材，选中 OBS Virtual Camera 即可满帧出画。</p>
+              <p>在抖音直播伴侣 / B站直播姬中添加「摄像头」素材，选中 Fisheye Lens Camera 即可满帧出画。</p>
             </div>
           </div>
 
@@ -1411,7 +1422,7 @@
             <div class="pipe-node">
               <div class="pipe-stage mono">STAGE 01 · GPU COMPOSITOR</div>
               <h3>WebGL2 三阶段合成</h3>
-              <p>单画布执行源画面裁剪/色彩校正、指数鱼眼+8 种镜框合成，以及 GPU 侧 BT.709 NV12 双平面打包。</p>
+              <p>单画布执行源画面裁剪/色彩校正、指数鱼眼+9 种镜框合成、CAS 锐化，以及 GPU 侧 BT.709 NV12 双平面打包。</p>
             </div>
             <div class="pipe-node">
               <div class="pipe-stage mono">STAGE 02 · ASYNC READBACK</div>
@@ -1420,8 +1431,8 @@
             </div>
             <div class="pipe-node">
               <div class="pipe-stage mono">STAGE 03 · WIN32 IPC</div>
-              <h3>80B 严格对齐共享内存</h3>
-              <p>纯 Go 写入 80 字节队列头与 32 字节对齐 3 槽环形缓冲，逐字节兼容 OBS VirtualCam 与 UnityCapture ABI。</p>
+              <h3>版本化共享内存 + ABI 兼容</h3>
+              <p>纯 Go 写入 128 字节控制块与版本化 3 槽环形缓冲驱动 Fisheye Lens Camera，并逐字节兼容 OBS VirtualCam 与 UnityCapture ABI。</p>
             </div>
             <div class="pipe-node">
               <div class="pipe-stage mono">STAGE 04 · OUTPUT</div>
@@ -1438,20 +1449,20 @@
           <div class="download-panel">
             <div>
               <div class="section-kicker mono">RELEASES · WINDOWS X64</div>
-              <h2 id="dl-heading">下载 Fisheye Lens Studio <span class="mono" id="dl-version">v0.1.0</span></h2>
+              <h2 id="dl-heading">下载 Fisheye Lens Studio <span class="mono" id="dl-version">v0.2.0</span></h2>
               <p class="section-sub" id="dl-subtitle">
-                绿色便携免安装，解压即用。内置品牌图标、高 DPI 清单与共享内存自检工具 <code class="mono">vcam_verify.exe</code>。
+                绿色便携免安装，解压即用。内置专属 <code class="mono">FisheyeLensCam64.dll</code> 驱动、品牌图标、高 DPI 清单与自检工具 <code class="mono">vcam_verify.exe</code>。
               </p>
 
               <div class="asset-list" id="asset-list">
                 <a
                   class="asset-row"
                   id="asset-zip"
-                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/fisheye-lens-studio-v0.1.0-windows-amd64.zip"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.2.0/fisheye-lens-studio-v0.2.0-windows-amd64.zip"
                 >
                   <div class="asset-info">
-                    <span class="asset-name mono">fisheye-lens-studio-v0.1.0-windows-amd64.zip</span>
-                    <span class="asset-desc">推荐 · 完整便携包（主程序 + 虚拟摄像头校验工具 + 驱动指南）</span>
+                    <span class="asset-name mono">fisheye-lens-studio-v0.2.0-windows-amd64.zip</span>
+                    <span class="asset-desc">推荐 · 完整便携包（主程序 + 专属虚拟摄像头驱动 + 校验工具 + 文档）</span>
                   </div>
                   <span class="btn btn-primary" style="height:32px;padding:0 12px;font-size:12.5px;">下载 ZIP</span>
                 </a>
@@ -1459,11 +1470,11 @@
                 <a
                   class="asset-row"
                   id="asset-exe"
-                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/fisheye-lens-studio-v0.1.0-windows-amd64.exe"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.2.0/fisheye-lens-studio-v0.2.0-windows-amd64.exe"
                 >
                   <div class="asset-info">
-                    <span class="asset-name mono">fisheye-lens-studio-v0.1.0-windows-amd64.exe</span>
-                    <span class="asset-desc">独立单文件桌面端可执行程序（Windows 10/11 x64）</span>
+                    <span class="asset-name mono">fisheye-lens-studio-v0.2.0-windows-amd64.exe</span>
+                    <span class="asset-desc">独立单文件桌面端可执行程序（内置专属驱动 · Windows 10/11 x64）</span>
                   </div>
                   <span class="btn btn-secondary" style="height:32px;padding:0 12px;font-size:12.5px;">下载 EXE</span>
                 </a>
@@ -1471,7 +1482,7 @@
                 <a
                   class="asset-row"
                   id="asset-sha"
-                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.1.0/SHA256SUMS.txt"
+                  href="https://github.com/suanju/fisheye-lens-studio/releases/download/v0.2.0/SHA256SUMS.txt"
                 >
                   <div class="asset-info">
                     <span class="asset-name mono">SHA256SUMS.txt</span>
@@ -1520,7 +1531,7 @@
               <h3 style="margin-top:20px;">运行环境要求</h3>
               <ul class="req-list">
                 <li>Windows 10 / 11 (64-bit)，系统自带 Microsoft Edge WebView2 Runtime</li>
-                <li>已安装 OBS Studio ≥ 26.0 可直接复用 OBS Virtual Camera，或使用 UnityCapture 驱动</li>
+                <li>内置 Fisheye Lens Camera 专属虚拟摄像头驱动（首次一键管理员授权即可供所有直播软件识别），亦兼容 OBS / UnityCapture</li>
                 <li>本地硬件编码录制需本机可用 <code class="mono">ffmpeg</code>（可选）</li>
               </ul>
             </div>
@@ -1558,7 +1569,7 @@
         });
       })();
 
-      // 2. Live GitHub Releases API loader (graceful fallback to v0.1.0)
+      // 2. Live GitHub Releases API loader (graceful fallback to v0.2.0)
       (function fetchLatestRelease() {
         var api = "https://api.github.com/repos/suanju/fisheye-lens-studio/releases/latest";
         fetch(api, { headers: { Accept: "application/vnd.github+json" } })
